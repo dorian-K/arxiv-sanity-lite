@@ -5,6 +5,7 @@
 // paper jump, with a way back; a link to an arXiv paper can be saved the same way. pages are
 // drawn when they come near the screen and let go of far from it (a phone has no memory for 60
 // canvases). text can be selected, and the browser's find works on drawn pages
+import { useLayoutEffect } from 'preact/hooks';
 import { html, useState, useEffect, useRef, location, me, offline, canEdit, pageReady, api, CopyLink } from 'app/lib';
 import { readPack, packPaper, pdfPath, refTag, refTagFor, saveRef } from 'app/offline';
 
@@ -18,6 +19,7 @@ const ZOOMS = [0.75, 1, 1.25, 1.5, 2, 3];
 const SHARP_FROM = 1.1; // pinch zoom (the browser's, not ZOOMS) above which the visible part is drawn again, sharper
 const SHARP_MARGIN = 0.25; // of the screen, drawn sharp around it too, so a small pan doesn't show the blurry page
 const SETTLE_MS = 200; // after the last pinch or scroll
+const ZOOM_MIN = ZOOMS[0], ZOOM_MAX = ZOOMS[ZOOMS.length - 1]; // our own pinch zoom (full screen) stays within these
 
 let lib = null;
 async function pdfjs() {
@@ -186,6 +188,52 @@ const FullScreen = () => {
     const toggle = () => Promise.resolve(on ? document.exitFullscreen() : document.documentElement.requestFullscreen({ navigationUI: 'hide' })).catch(() => {});
     return html`<button class="btn btn-small" onClick=${toggle} aria-pressed=${on}
         title=${on ? 'back to the browser\'s bars' : 'the whole screen for the paper, without the browser\'s bars'}>${on ? 'Exit full screen' : '⛶ Full screen'}</button>`;
+};
+
+// pinch zoom in full screen, where the browser has none of its own (Chrome turns it off there): the
+// pages are scaled with CSS around the point between the fingers while they move, then onDone gets
+// {k: the factor, x, y: that point in the pages' content (scrolled, unscaled), cx, cy: on screen, pages}
+const usePinch = (box, onDone) => {
+    const done = useRef(onDone);
+    done.current = onDone;
+    useEffect(() => {
+        const el = box.current;
+        if (!el) return undefined;
+        let p = null;
+        const dist = t => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+        const start = e => {
+            if (!document.fullscreenElement || e.touches.length !== 2) return;
+            const pages = el.querySelector('.pdf-pages');
+            if (!pages) return;
+            e.preventDefault();
+            const r = pages.getBoundingClientRect();
+            const cx = (e.touches[0].clientX + e.touches[1].clientX) / 2, cy = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+            pages.style.transformOrigin = `${cx - r.left}px ${cy - r.top}px`;
+            p = { d0: dist(e.touches) || 1, k: 1, x: pages.scrollLeft + cx - r.left, y: cy - r.top, cx, cy, pages };
+        };
+        const move = e => {
+            if (!p || e.touches.length !== 2) return;
+            e.preventDefault();
+            p.k = dist(e.touches) / p.d0;
+            p.pages.style.transform = `scale(${p.k})`;
+        };
+        const end = e => {
+            if (!p || e.touches.length >= 2) return;
+            const q = p;
+            p = null;
+            done.current(q);
+        };
+        el.addEventListener('touchstart', start, { passive: false });
+        el.addEventListener('touchmove', move, { passive: false });
+        el.addEventListener('touchend', end);
+        el.addEventListener('touchcancel', end);
+        return () => {
+            el.removeEventListener('touchstart', start);
+            el.removeEventListener('touchmove', move);
+            el.removeEventListener('touchend', end);
+            el.removeEventListener('touchcancel', end);
+        };
+    }, []);
 };
 
 const PdfPage = ({ doc, i, scale, onLink, dpr, view }) => {
@@ -364,6 +412,25 @@ export const ReaderPage = () => {
 
     const fit = doc && width ? Math.min(width, MAX_WIDTH) / Math.max(...doc.sizes.map(v => v.width)) : 1;
     const scale = fit * zoom;
+
+    // a pinch in full screen: the pages drawn at the new zoom, scrolled so that what was under the
+    // fingers stays there; done before the frame is painted, so the CSS scale gives way at once
+    const pinched = useRef(null);
+    usePinch(box, q => {
+        const z = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, zoom * q.k));
+        if (Math.abs(z - zoom) < 0.01) { q.pages.style.transform = ''; return; }
+        pinched.current = { ...q, r: z / zoom };
+        setZoom(z);
+    });
+    useLayoutEffect(() => {
+        const q = pinched.current;
+        if (!q) return;
+        pinched.current = null;
+        q.pages.style.transform = '';
+        const r = q.pages.getBoundingClientRect();
+        q.pages.scrollLeft = q.x * q.r - (q.cx - r.left);
+        window.scrollTo(window.scrollX, r.top + window.scrollY + q.y * q.r - q.cy);
+    }, [zoom]);
     const tags = (pack && pack.tags) || [];
     const editable = canEdit(m);
 
@@ -406,8 +473,8 @@ export const ReaderPage = () => {
             <a class="btn btn-small" href="/offline" title="the papers on this device">← Papers</a>
             <span class="reader-title" title=${title}>${title}</span>
             ${back.length ? html`<button class="btn btn-small" onClick=${goBack} title="back to where you were before following a link">↩ Back</button>` : null}
-            <button class="btn btn-small" disabled=${zoom <= ZOOMS[0]} onClick=${() => setZoom(ZOOMS[Math.max(0, ZOOMS.indexOf(zoom) - 1)])} aria-label="zoom out" title="smaller">−</button>
-            <button class="btn btn-small" disabled=${zoom >= ZOOMS[ZOOMS.length - 1]} onClick=${() => setZoom(ZOOMS[Math.min(ZOOMS.length - 1, ZOOMS.indexOf(zoom) + 1)])} aria-label="zoom in" title="bigger">+</button>
+            <button class="btn btn-small" disabled=${zoom <= ZOOM_MIN} onClick=${() => setZoom([...ZOOMS].reverse().find(z => z < zoom - 0.01) ?? ZOOM_MIN)} aria-label="zoom out" title="smaller">−</button>
+            <button class="btn btn-small" disabled=${zoom >= ZOOM_MAX} onClick=${() => setZoom(ZOOMS.find(z => z > zoom + 0.01) ?? ZOOM_MAX)} aria-label="zoom in" title="bigger">+</button>
             <${CopyLink} href=${'/read?pid=' + encodeURIComponent(pid)} label="Copy link" title="copy a link to this PDF in the reader; it opens for you only (the PDF is on your devices, not public)" />
             <a class="btn btn-small reader-raw" href=${pdfPath(pid)} target="_blank" rel="noopener" title="the same PDF in your browser's own PDF viewer (citations can't be saved there)">Browser viewer</a>
             <${FullScreen} />

@@ -960,6 +960,7 @@ details.danger form { margin-top: 10px; }
 .reader-bar { flex-wrap: wrap; }
 .reader-hint { font-size: 12px; color: var(--muted); text-align: center; margin: 6px 8px; }
 .pdf-pages { display: flex; flex-direction: column; align-items: safe center; gap: 10px; overflow-x: auto; }
+:fullscreen .pdf-pages { touch-action: pan-x pan-y; } /* the pinch is ours there (reader.js usePinch) */
 .pdf-page { position: relative; background: #fff; box-shadow: 0 1px 4px rgb(0 0 0 / .25); flex: none; }
 .pdf-page canvas { display: block; }
 .pdf-page canvas.pdf-sharp { position: absolute; pointer-events: none; }

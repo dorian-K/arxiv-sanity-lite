@@ -10,8 +10,22 @@ import { html, useState, useEffect, useRef, location, me, offline, canEdit, page
 import { readPack, packPaper, pdfPath, refTag, refTagFor, saveRef } from 'app/offline';
 
 const PDFJS = '/static/vendor/pdfjs-dist-4.10.38/'; // as in index.html's import map and update_vendor.py
-const NEAR = '1500px'; // pages this close to the screen are drawn
-const FAR = 4; // screens away from the visible part: a drawn page is let go of
+const NEAR = 1500; // px: pages this close to the screen are drawn
+// a drawn page is let go of this far from the screen: FAR screens, and always well beyond NEAR (a page
+// let go of while still within NEAR was never drawn again, since NEAR's observer saw no change: on a
+// phone held sideways 4 screens were less than NEAR, and pages scrolled back to stayed white)
+const FAR = 4;
+const farMargin = () => Math.max(FAR * window.innerHeight, 2 * NEAR);
+const isNear = el => {
+    const r = el.getBoundingClientRect();
+    return r.bottom > -NEAR && r.top < window.innerHeight + NEAR;
+};
+// a page's canvases, freed at once: browsers count canvas memory until it is collected (Safari has a
+// hard limit, Chrome loses canvases under memory pressure), and either leaves pages white
+const release = el => {
+    el.querySelectorAll('canvas').forEach(c => { c.width = 0; c.height = 0; });
+    el.replaceChildren();
+};
 const MAX_PIXELS = 16e6; // per canvas (browsers refuse bigger ones)
 const ENTRY_CHARS = 350; // text taken from where a citation points: about one bibliography entry
 const MAX_WIDTH = 1200; // px a page is drawn at, at most (zoom aside): the whole width on phones and laptops
@@ -118,7 +132,10 @@ const arxivId = s => { const m = String(s || '').match(ARXIV); return m ? m[1] |
 // -----------------------------------------------------------------------------
 // one page: a box of the right size, drawn when near the screen
 
-const drawPage = async (el, page, scale, onLink, L, isLive) => {
+// draws the page into el. onTask gets the render's cancel at once (a page let go of mid-render stops it);
+// onLost: the browser threw the canvas's content away (memory pressure), the page must be drawn again.
+// throws if pdf.js can't draw it (not when cancelled)
+const drawPage = async (el, page, scale, onLink, L, isLive, onTask, onLost) => {
     const vp = page.getViewport({ scale });
     const ratio = Math.min(window.devicePixelRatio || 1, Math.sqrt(MAX_PIXELS / (vp.width * vp.height)));
     const canvas = document.createElement('canvas');
@@ -126,10 +143,18 @@ const drawPage = async (el, page, scale, onLink, L, isLive) => {
     canvas.height = Math.floor(vp.height * ratio);
     canvas.style.width = vp.width + 'px';
     canvas.style.height = vp.height + 'px';
+    canvas.addEventListener('contextrestored', onLost); // (restored blank: Chrome after contextlost)
     const task = page.render({ canvasContext: canvas.getContext('2d'), viewport: vp, transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : null });
     const cancel = () => task.cancel();
-    el.replaceChildren(canvas);
-    try { await task.promise; } catch (e) { return cancel; } // cancelled
+    onTask(cancel);
+    release(el);
+    el.append(canvas);
+    try {
+        await task.promise;
+    } catch (e) {
+        if (e && e.name === 'RenderingCancelledException') return cancel;
+        throw e;
+    }
     if (!isLive()) return cancel;
     const text = document.createElement('div');
     text.className = 'textLayer';
@@ -248,39 +273,71 @@ const PdfPage = ({ doc, i, scale, onLink, dpr, view }) => {
             if (old()) old().remove();
             return undefined;
         }
-        let live = true, task = null;
+        let live = true, task = null, got = null;
         doc.pdf.getPage(i + 1).then(page => {
             if (!live) return;
-            const got = drawSharp(el, page, scale);
+            got = drawSharp(el, page, scale);
             if (!got) { if (old()) old().remove(); return; }
             task = got.task;
             task.promise.then(() => {
                 const base = live && el.querySelector('canvas:not(.pdf-sharp)');
                 if (!base) return;
-                if (old()) old().remove();
+                const was = old();
+                if (was) { was.width = 0; was.height = 0; was.remove(); }
                 base.after(got.canvas);
             }, () => {}); // cancelled
         });
-        return () => { live = false; if (task) task.cancel(); };
+        return () => {
+            live = false;
+            if (task) task.cancel();
+            const c = got && got.canvas; // drawn but never shown (cancelled before it was swapped in)
+            if (c && !c.isConnected) { c.width = 0; c.height = 0; }
+        };
     }, [doc, i, scale, view, drawnAt]);
     useEffect(() => {
         const el = ref.current;
-        let drawn = false, live = true, cancel = null, pg = null;
+        // run: which draw is current. a page let go of and come back while its first draw still waited
+        // for pdf.js was drawn twice, the older one adding a second text and link layer
+        let drawn = false, live = true, cancel = null, pg = null, run = 0;
+        const stop = () => { if (cancel) cancel(); cancel = null; };
         const draw = async () => {
-            if (drawn) return;
+            if (drawn || !live) return;
             drawn = true;
-            const page = pg = await doc.pdf.getPage(i + 1);
-            if (live && drawn) cancel = await drawPage(el, page, scale, onLink, doc.lib, () => live && drawn);
-            if (live && drawn) setDrawnAt(Date.now());
+            const me = ++run;
+            const current = () => live && drawn && run === me;
+            try {
+                const page = pg = await doc.pdf.getPage(i + 1);
+                if (!current()) return;
+                await drawPage(el, page, scale, onLink, doc.lib, current, c => { cancel = c; }, redraw);
+                if (current()) setDrawnAt(Date.now());
+            } catch (e) {
+                // a page pdf.js can't draw: say so, with a way to try again, instead of a white page
+                if (!current()) return;
+                console.error('page', i + 1, e);
+                drawn = false;
+                release(el);
+                const msg = document.createElement('button');
+                msg.className = 'pdf-page-error linkbtn';
+                msg.textContent = `Page ${i + 1} couldn't be drawn. Tap to try again.`;
+                msg.addEventListener('click', () => draw());
+                el.append(msg);
+            }
         };
+        function redraw() { if (!live) return; stop(); drawn = false; if (isNear(el)) draw(); }
         // let go of a page far from the screen: its canvas, and what pdf.js keeps of it (its operator list
         // and decoded images, which otherwise stay for every page ever looked at)
-        const drop = () => { if (!drawn) return; drawn = false; if (cancel) cancel(); cancel = null; el.replaceChildren(); if (pg) pg.cleanup(); };
-        const near = new IntersectionObserver(es => es.forEach(e => e.isIntersecting && draw()), { rootMargin: NEAR });
-        const far = new IntersectionObserver(es => es.forEach(e => !e.isIntersecting && drop()), { rootMargin: `${FAR * 100}% 0px` });
+        const drop = () => {
+            if (!drawn || isNear(el)) return;
+            drawn = false;
+            stop();
+            release(el);
+            if (pg) pg.cleanup();
+        };
+        const near = new IntersectionObserver(es => es.forEach(e => e.isIntersecting && draw()), { rootMargin: NEAR + 'px' });
+        const far = new IntersectionObserver(es => es.forEach(e => !e.isIntersecting && drop()), { rootMargin: `${farMargin()}px 0px` });
         near.observe(el);
         far.observe(el);
-        return () => { live = false; near.disconnect(); far.disconnect(); if (cancel) cancel(); el.replaceChildren(); };
+        return () => { live = false; near.disconnect(); far.disconnect(); stop(); release(el); };
     }, [doc, i, scale, dpr]);
     return html`<div class="pdf-page" data-page=${i + 1} ref=${ref}
         style=${{ width: vp.width * scale + 'px', height: vp.height * scale + 'px' }}></div>`;

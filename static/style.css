@@ -963,6 +963,7 @@ details.danger form { margin-top: 10px; }
 :fullscreen .pdf-pages { touch-action: pan-x pan-y; } /* the pinch is ours there (reader.js usePinch) */
 .pdf-page { position: relative; background: #fff; box-shadow: 0 1px 4px rgb(0 0 0 / .25); flex: none; }
 .pdf-page canvas { display: block; }
+.pdf-page-error { position: absolute; inset: 0; width: 100%; font-size: 14px; color: var(--muted); }
 .pdf-page canvas.pdf-sharp { position: absolute; pointer-events: none; }
 .pdf-link { position: absolute; z-index: 2; border-radius: 2px; }
 .pdf-link:hover, .pdf-link:focus-visible { background: rgb(255 200 0 / .25); outline: none; }

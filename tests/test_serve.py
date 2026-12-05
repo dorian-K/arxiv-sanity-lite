@@ -878,7 +878,7 @@ def test_logged_in_users_go_first(client, corpus, monkeypatch):
     pids = sorted(corpus)
     assert client.get(f'/ui/list?rank=pid&pid={pids[0]}').status_code == 200
     assert client.get(f'/ui/list?rank=pid&pid={pids[1]}').status_code == 200  # the slot was given back
-    assert serve._visitor_slots.acquire(blocking=False)  # a crawler holds the visitors' slot
+    assert serve._visitor_slots['visitors'].acquire(blocking=False)  # a crawler holds the visitors' slot
     try:
         r = client.get(f'/ui/list?rank=pid&pid={pids[2]}')
         assert r.status_code == 503 and r.headers['Retry-After'] and 'logged-in users go first' in r.get_json()['error']
@@ -886,8 +886,11 @@ def test_logged_in_users_go_first(client, corpus, monkeypatch):
         login(client)
         assert client.get(f'/ui/list?rank=pid&pid={pids[2]}').status_code == 200
         client.post('/logout')
+        # agents without a token have their own pool: the crawlers' busy slot doesn't stop them
+        r = client.get('/api/search?query=vision')
+        assert r.status_code == 200, r.get_json()
     finally:
-        serve._visitor_slots.release()
+        serve._visitor_slots['visitors'].release()
     monkeypatch.setitem(serve.RATE_LIMITS, 'visitors', (1, 3600))  # all visitors together, from any ip
     serve._buckets.pop(('visitors', 'all visitors'), None)
     assert client.get(f'/ui/list?rank=pid&pid={pids[3]}').status_code == 200
@@ -905,7 +908,8 @@ def test_robots_txt_keeps_crawlers_off_the_computed_lists(client):
     rp = urllib.robotparser.RobotFileParser()
     rp.parse(r.get_data(as_text=True).splitlines())
     assert rp.can_fetch('bot', '/about') and rp.can_fetch('bot', '/llms.txt')
-    for path in ('/?rank=pid&pid=2401.00001', '/graph?pid=2401.00001', '/ui/graph?pid=x', '/read?pid=x', '/api/search'):
+    assert rp.can_fetch('bot', '/api/search?q=x') and rp.can_fetch('bot', '/mcp')  # agents are welcome
+    for path in ('/?rank=pid&pid=2401.00001', '/graph?pid=2401.00001', '/ui/graph?pid=x', '/read?pid=x'):
         assert not rp.can_fetch('bot', path), path
 
 

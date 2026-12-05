@@ -133,6 +133,7 @@ RATE_LIMITS = {
     # every visitor without a login together (see visitor_waits): a crawler swarm comes from a new
     # ip per request, so per-ip limits never hold it. logged-in users are never counted here
     'visitors': (60, 60),
+    'agent visitors': (60, 60),  # the same for agents without a token, kept apart (see _visitor_slots)
 }
 RATE_LIMITS_ON = os.environ.get('RATE_LIMITS', '1') != '0'
 
@@ -143,17 +144,20 @@ RATE_LIMITS_ON = os.environ.get('RATE_LIMITS', '1') != '0'
 # at once (503, Retry-After) instead of waiting, which would hold a thread too. 0 = no limit
 VISITOR_SLOTS = int(os.environ.get('VISITOR_SLOTS', '1'))
 VISITOR_KINDS = ('rank', 'search', 'agent_rank')
-_visitor_slots = threading.BoundedSemaphore(max(1, VISITOR_SLOTS))
+# AI agents should stay free to use the site (user decision), so anonymous agent calls (/api, /mcp)
+# get a pool and a bucket of their own: the browser crawlers can't use up theirs, nor they the browsers'
+_visitor_slots = {pool: threading.BoundedSemaphore(max(1, VISITOR_SLOTS)) for pool in ('visitors', 'agent visitors')}
 
 
 def visitor_waits(kind):
     """True if this is a visitor's slow request and the visitors' slots are all taken; else it holds one until the request ends"""
     if VISITOR_SLOTS <= 0 or kind not in VISITOR_KINDS or g.get('user') or g.get('visitor_slot'):
         return False
-    if rate_limited('visitors', 'all visitors') or not _visitor_slots.acquire(blocking=False):
+    pool = 'agent visitors' if request.blueprint == 'agents' else 'visitors'
+    if rate_limited(pool, 'all ' + pool) or not _visitor_slots[pool].acquire(blocking=False):
         g.visitor_busy = True
         return True
-    g.visitor_slot = True
+    g.visitor_slot = pool
     return False
 
 
@@ -538,8 +542,9 @@ def compress(resp):
 
 @app.teardown_request
 def close_connection(error=None):
-    if g.pop('visitor_slot', None):
-        _visitor_slots.release()
+    pool = g.pop('visitor_slot', None)
+    if pool:
+        _visitor_slots[pool].release()
     # close any opened database connections
     if hasattr(g, '_pdb'):
         g._pdb.close()
@@ -2545,8 +2550,13 @@ def offline_pdf(pid):
 
 # every list here is computed per request (similar papers train a model each, ~0.5 s), and crawlers
 # opened tens of thousands of them a day: well-behaved ones get the front page and the text pages
+# AI agents are welcome (user decision): the JSON API, MCP and llms.txt stay open to them
 ROBOTS_TXT = """User-agent: *
 Allow: /$
+Allow: /api/
+Allow: /api$
+Allow: /mcp
+Allow: /agents$
 Allow: /about
 Allow: /privacy
 Allow: /imprint

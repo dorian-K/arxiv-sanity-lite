@@ -74,6 +74,9 @@ export const InspectPage = () => {
 // -----------------------------------------------------------------------------
 // what the server has and how fast it is
 
+// /ui/stats' page timings come in groups by who asked ('' = requests that carry no login, like sw.js)
+const PAGE_GROUPS = [['user', 'Logged-in users'], ['visitor', 'Visitors (no login, crawlers included)'], ['', 'Either (no login is read)']];
+
 const Table = ({ head, rows }) => html`
     <div class="tablescroll"><table class="stattable perftable">
         <tr>${head.map(x => html`<th key=${x}>${x}</th>`)}</tr>
@@ -111,8 +114,13 @@ export const StatsPage = () => {
             <h1>Page speed</h1>
             <p class="muted">The last 24 hours, measured on the server (the network adds to it). Half of
                 the requests were faster than the median, 95% faster than "95%".</p>
-            ${d.pages.length ? html`<${Table} head=${['Page', 'Requests', 'Median', '95%', 'Slowest']}
-                rows=${d.pages.map(p => [p.label, p.n, p.p50, p.p95, p.max])} />` : html`<p>Nothing measured yet.</p>`}
+            ${d.visitor_slots > 0 ? html`<p class="muted">Logged-in users go first: visitors' slow requests
+                (similar papers, recommendations, search) run ${d.visitor_slots} at a time per server process,
+                and one that finds them busy is asked to try again in a moment.</p>` : null}
+            ${PAGE_GROUPS.map(([k, title]) => (d.pages[k] || []).length ? html`<h2 key=${k}>${title}</h2>
+                <${Table} head=${['Page', 'Requests', 'Median', '95%', 'Slowest']}
+                    rows=${d.pages[k].map(p => [p.label, p.n, p.p50, p.p95, p.max])} />` : null)}
+            ${PAGE_GROUPS.every(([k]) => !(d.pages[k] || []).length) ? html`<p>Nothing measured yet.</p>` : null}
         </section>
         <section class="card">
             <h1>Background work</h1>

@@ -430,7 +430,9 @@ def test_rate_limits(client, corpus, monkeypatch):
     import serve
 
     monkeypatch.setattr(
-        serve, 'RATE_LIMITS', {'rank': (2, 60), 'search': (3, 60), 'login': (2, 300), 'import': (1, 3600)}
+        serve,
+        'RATE_LIMITS',
+        {'rank': (2, 60), 'search': (3, 60), 'login': (2, 300), 'import': (1, 3600), 'visitors': (1000, 60)},
     )
     pids = list(corpus)
     # distinct queries: a repeated one comes from the cache and costs nothing
@@ -791,7 +793,7 @@ def test_stats_show_page_speed_and_background_work(client, corpus):
     db.put_job('embed', 12.0, papers=8, left=400)
     stats = client.get('/ui/stats').get_json()
     assert (stats['users'], stats['active_users']) == (1, 1)
-    labels = [p['label'] for p in stats['pages']]
+    labels = [p['label'] for p in stats['pages']['user']]
     for label in ('Search', 'Vote: save', 'Recommendations', 'Training a model (after a vote, or while a page waits)'):
         assert label in labels
     assert stats['computes'] and stats['computes'][0]['peak']  # conftest's compute.py run
@@ -863,10 +865,48 @@ def test_health_not_counted(client, monkeypatch):
     import serve
 
     seen = []
-    monkeypatch.setattr(serve.metrics, 'record', lambda name, sec: seen.append(name))
+    monkeypatch.setattr(serve.metrics, 'record', lambda name, sec, who='': seen.append((name, who)))
     assert client.get('/health').data == b'ok'
     client.get('/about')
-    assert seen == ['shell']
+    assert seen == [('shell', 'visitor')]
+
+
+def test_logged_in_users_go_first(client, corpus, monkeypatch):
+    """visitors' slow requests share VISITOR_SLOTS per worker; with them busy a visitor is turned away, a user isn't"""
+    import serve
+
+    pids = sorted(corpus)
+    assert client.get(f'/ui/list?rank=pid&pid={pids[0]}').status_code == 200
+    assert client.get(f'/ui/list?rank=pid&pid={pids[1]}').status_code == 200  # the slot was given back
+    assert serve._visitor_slots.acquire(blocking=False)  # a crawler holds the visitors' slot
+    try:
+        r = client.get(f'/ui/list?rank=pid&pid={pids[2]}')
+        assert r.status_code == 503 and r.headers['Retry-After'] and 'logged-in users go first' in r.get_json()['error']
+        assert client.get('/ui/list?rank=time').status_code == 200  # cheap lists aren't held back
+        login(client)
+        assert client.get(f'/ui/list?rank=pid&pid={pids[2]}').status_code == 200
+        client.post('/logout')
+    finally:
+        serve._visitor_slots.release()
+    monkeypatch.setitem(serve.RATE_LIMITS, 'visitors', (1, 3600))  # all visitors together, from any ip
+    serve._buckets.pop(('visitors', 'all visitors'), None)
+    assert client.get(f'/ui/list?rank=pid&pid={pids[3]}').status_code == 200
+    assert client.get(f'/ui/list?rank=pid&pid={pids[4]}', environ_base={'REMOTE_ADDR': '10.9.9.9'}).status_code == 503
+    stats = client.get('/ui/stats').get_json()['pages']
+    assert 'Turned away: busy, logged-in users first' in [p['label'] for p in stats['visitor']]
+    assert 'Similar papers' in [p['label'] for p in stats['user']]
+
+
+def test_robots_txt_keeps_crawlers_off_the_computed_lists(client):
+    import urllib.robotparser
+
+    r = client.get('/robots.txt')
+    assert r.status_code == 200 and r.mimetype == 'text/plain'
+    rp = urllib.robotparser.RobotFileParser()
+    rp.parse(r.get_data(as_text=True).splitlines())
+    assert rp.can_fetch('bot', '/about') and rp.can_fetch('bot', '/llms.txt')
+    for path in ('/?rank=pid&pid=2401.00001', '/graph?pid=2401.00001', '/ui/graph?pid=x', '/read?pid=x', '/api/search'):
+        assert not rp.can_fetch('bot', path), path
 
 
 def test_searching_a_link_to_a_missing_paper_offers_to_add_it(client, corpus, monkeypatch):

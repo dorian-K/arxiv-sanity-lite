@@ -27,6 +27,7 @@ import click
 from flask import Flask, request, redirect, url_for, abort
 from flask import render_template, send_file
 from flask import g  # global session-level object
+from flask import has_request_context
 from flask import session
 from flask.sessions import SecureCookieSessionInterface
 from itsdangerous import URLSafeSerializer, URLSafeTimedSerializer, BadSignature
@@ -79,7 +80,7 @@ app.config.update(
 # permanent, so Flask would send it anew (with a new timestamp) on every response, plus
 # Vary: Cookie: the browser's cached scripts then no longer matched the next request's cookie, and
 # every page load fetched all its modules again, one import level after the other
-COOKIELESS = ('static', 'thumb', 'service_worker')
+COOKIELESS = ('static', 'thumb', 'service_worker', 'robots_txt')
 
 
 class _Sessions(SecureCookieSessionInterface):
@@ -129,15 +130,42 @@ RATE_LIMITS = {
     'analyze': (30, 3600),  # papers asked to analyze on the citation graph: arXiv requests (enrich_daemon.py)
     'summary': (60, 60),  # requests that start AI summaries (each a model call that costs money)
     'offline': (20, 3600),  # asking for PDFs to read offline: requests to arxiv.org (enrich_daemon.py)
+    # every visitor without a login together (see visitor_waits): a crawler swarm comes from a new
+    # ip per request, so per-ip limits never hold it. logged-in users are never counted here
+    'visitors': (60, 60),
 }
 RATE_LIMITS_ON = os.environ.get('RATE_LIMITS', '1') != '0'
+
+# logged-in users go first (user decision): the slow work of visitors without a login (model fits,
+# searches, the graph's alike papers) runs at most VISITOR_SLOTS at a time per worker process, and
+# at most RATE_LIMITS['visitors'] of it per minute for all of them together, so crawlers (a headless
+# Chrome swarm from a new ip per request opened ~80k similar-paper pages a day) can't take every thread. a visitor's request that finds them all busy is turned away
+# at once (503, Retry-After) instead of waiting, which would hold a thread too. 0 = no limit
+VISITOR_SLOTS = int(os.environ.get('VISITOR_SLOTS', '1'))
+VISITOR_KINDS = ('rank', 'search', 'agent_rank')
+_visitor_slots = threading.BoundedSemaphore(max(1, VISITOR_SLOTS))
+
+
+def visitor_waits(kind):
+    """True if this is a visitor's slow request and the visitors' slots are all taken; else it holds one until the request ends"""
+    if VISITOR_SLOTS <= 0 or kind not in VISITOR_KINDS or g.get('user') or g.get('visitor_slot'):
+        return False
+    if rate_limited('visitors', 'all visitors') or not _visitor_slots.acquire(blocking=False):
+        g.visitor_busy = True
+        return True
+    g.visitor_slot = True
+    return False
+
+
 _buckets = {}
 _buckets_lock = threading.Lock()
 _last_prune = 0.0
 
 
 def rate_limited(kind, client=None):
-    """token bucket per (kind, client): True if this request is over the limit"""
+    """token bucket per (kind, client): True if this request is over the limit (or a visitor's, while logged-in users go first)"""
+    if client is None and visitor_waits(kind):
+        return True
     if not RATE_LIMITS_ON:
         return False
     n, per = RATE_LIMITS[kind]
@@ -177,6 +205,11 @@ def error_page(title, message, code):
 
 
 def too_many(kind):
+    if g.get('visitor_busy'):
+        g.metric_name = 'busy'  # counted on /stats
+        msg = 'Busy right now: logged-in users go first. Please try again in a moment, or log in.'
+        body, code = error_page('Busy', msg, 503)
+        return body, code, {'Retry-After': '5'}
     n, per = RATE_LIMITS[kind]
     window = f"{per // 60} minutes" if per >= 120 else f"{per} seconds"
     msg = f"Too many requests ({n} per {window} for this kind of request), please wait a bit."
@@ -437,11 +470,18 @@ def static_version(endpoint, values):
             pass
 
 
+def who():
+    """for /stats: whether a logged-in user ('user') or a visitor asked, '' where no login is read (COOKIELESS)"""
+    if request.endpoint in COOKIELESS:
+        return ''
+    return 'user' if g.get('user') else 'visitor'
+
+
 @app.after_request
 def record_timing(resp):
     """how long this kind of page took (aslite/metrics.py), shown on /stats; static files aren't counted"""
     if request.endpoint not in (None, 'static', 'health') and 't0' in g:
-        metrics.record(g.get('metric_name') or request.endpoint, time.perf_counter() - g.t0)
+        metrics.record(g.get('metric_name') or request.endpoint, time.perf_counter() - g.t0, who())
     return resp
 
 
@@ -498,6 +538,8 @@ def compress(resp):
 
 @app.teardown_request
 def close_connection(error=None):
+    if g.pop('visitor_slot', None):
+        _visitor_slots.release()
     # close any opened database connections
     if hasattr(g, '_pdb'):
         g._pdb.close()
@@ -841,7 +883,7 @@ def get_model(features, user, tags, pos, neg, feats='auto', model='auto', C=None
         if m is None:
             t0 = time.perf_counter()
             m, _ = fit(features, pos, neg, feats, model, C)
-            metrics.record('model training', time.perf_counter() - t0)
+            metrics.record('model training', time.perf_counter() - t0, who() if has_request_context() else 'user')
             if m is not None and stored:
                 try:
                     db.put_model(*key, m)
@@ -1858,6 +1900,11 @@ STAT_LABELS = {
     'list:down': 'Not for this tag',
     'list:unread': 'To read',
     'list:cited': 'Cited by a tag',
+    'list:citing': 'Papers citing a paper',
+    'fit': 'Search: how well results fit your tags',
+    'service_worker': 'Offline helper (sw.js)',
+    'robots_txt': 'robots.txt',
+    'busy': 'Turned away: busy, logged-in users first',
     'agent:search': 'Agent: search',
     'agent:rank_like': 'Agent: rank like these papers',
     'agent:recommend': 'Agent: recommendations',
@@ -1963,16 +2010,20 @@ def ui_stats():
     except Exception as e:  # statistics only
         print("reading timings failed: %s" % (e,))
         pages, jobs = {}, []
-    context['pages'] = [
-        dict(
-            label=STAT_LABELS.get(name) or ('Agent: ' + name[6:] if name.startswith('agent:') else name),
-            n=v['n'],
-            p50=fmt_seconds(v['p50']),
-            p95=fmt_seconds(v['p95']),
-            max=fmt_seconds(v['max']),
+    # one table each for logged-in users and visitors (metrics.record stores name|who)
+    context['pages'] = {'user': [], 'visitor': [], '': []}
+    for full, v in sorted(pages.items(), key=lambda kv: -kv[1]['n']):
+        name, _, group = full.partition('|')
+        context['pages'][group if group in context['pages'] else ''].append(
+            dict(
+                label=STAT_LABELS.get(name) or ('Agent: ' + name[6:] if name.startswith('agent:') else name),
+                n=v['n'],
+                p50=fmt_seconds(v['p50']),
+                p95=fmt_seconds(v['p95']),
+                max=fmt_seconds(v['max']),
+            )
         )
-        for name, v in sorted(pages.items(), key=lambda kv: -kv[1]['n'])
-    ]
+    context['visitor_slots'] = VISITOR_SLOTS
 
     # background work
     runs = lambda name: [j for j in jobs if j[1] == name]
@@ -2490,6 +2541,27 @@ def offline_pdf(pid):
     # the site's CSP is for its own pages: browsers' PDF viewers may not work under it
     resp.headers['Content-Security-Policy'] = "frame-ancestors 'none'"
     return resp
+
+
+# every list here is computed per request (similar papers train a model each, ~0.5 s), and crawlers
+# opened tens of thousands of them a day: well-behaved ones get the front page and the text pages
+ROBOTS_TXT = """User-agent: *
+Allow: /$
+Allow: /about
+Allow: /privacy
+Allow: /imprint
+Allow: /llms.txt
+Allow: /static/
+Allow: /ui/me$
+Allow: /ui/list$
+Allow: /ui/page/
+Disallow: /
+"""
+
+
+@app.route('/robots.txt')
+def robots_txt():
+    return app.response_class(ROBOTS_TXT, mimetype='text/plain')
 
 
 @app.route('/sw.js')

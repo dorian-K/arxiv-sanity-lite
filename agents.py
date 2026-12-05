@@ -795,6 +795,9 @@ def call(name, raw):
     if kind == 'rank' and not g.user:
         kind = 'agent_rank'  # anonymous: fewer model fits per ip
     if site.rate_limited(kind) or (kind != 'agent' and site.rate_limited('agent')):
+        if g.get('visitor_busy'):
+            g.metric_name = 'busy'
+            return None, 'busy: calls with an access token go first; try again in a few seconds', 503
         n, per = site.RATE_LIMITS[kind]
         return None, f'too many requests: at most {n} per {per} s for this kind of call; wait a little', 429
     g.metric_name = 'agent:' + name

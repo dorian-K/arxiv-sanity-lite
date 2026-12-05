@@ -2,7 +2,8 @@
 Timings for /stats: each web worker counts how long requests take per kind of page (and how
 long model fits take) in memory, as a histogram per minute, and writes them to metrics.sqlite
 about once a minute, so /stats sees every worker. Background jobs record their runs there
-directly (db.put_job). Nothing about who asked or what: only the kind of page and how long.
+directly (db.put_job). Nothing about who asked or what: only the kind of page, how long, and
+whether the asker was logged in.
 """
 
 import math
@@ -24,8 +25,10 @@ def bucket(seconds):
     return max(0, int(math.log(max(seconds * 1000, 1)) / math.log(BUCKET)))
 
 
-def record(name, seconds):
+def record(name, seconds, who=''):
+    """who: 'user' (logged in), 'visitor', or '' (not told apart), stored as name|who"""
     global _flushed
+    name = f"{name}|{who}" if who else name
     minute = int(time.time() // 60 * 60)
     with _lock:
         c = _counts.setdefault((minute, name), [0, 0.0, Counter()])

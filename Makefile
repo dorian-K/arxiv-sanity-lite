@@ -7,3 +7,7 @@ up:
 # I use this to run the server
 fun:
 	uv run flask --app serve run
+
+# the native solvers (aslite/native): optional, rankings fall back to sklearn without them
+native:
+	python3 aslite/native/build.py

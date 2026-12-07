@@ -2,6 +2,13 @@
 #   web:     --extra serve  (gunicorn)
 #   updater: --extra embed --extra bulk --extra enrich  (sentence-transformers with CPU torch; pyarrow for
 #            import_snapshot.py; pillow and pypdfium2 for enrich_daemon.py)
+# the native solvers (aslite/native, C): built here, so the image itself needs no compiler. portable
+# flags: the image may run on another CPU than the one it was built on
+FROM python:3.13-slim AS native
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev && rm -rf /var/lib/apt/lists/*
+COPY aslite/native/ /build/aslite/native/
+RUN python /build/aslite/native/build.py
+
 FROM python:3.13-slim
 
 COPY --from=ghcr.io/astral-sh/uv:0.12.5 /uv /usr/local/bin/uv
@@ -22,6 +29,7 @@ COPY pyproject.toml uv.lock .python-version ./
 RUN uv sync --frozen --no-dev $EXTRAS
 
 COPY . .
+COPY --from=native /build/aslite/native/*.so /app/aslite/native/
 # the containers run as the host user (see docker-compose.yml), so data/ and the
 # model cache must be writable by anyone
 RUN mkdir -p /app/data /cache && chmod 777 /app/data /cache

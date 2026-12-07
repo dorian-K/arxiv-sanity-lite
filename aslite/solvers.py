@@ -1,0 +1,106 @@
+"""
+The solvers rank.py trains its models with, each behind one function, so a faster implementation can
+replace one without touching the ranking code. logreg() has two backends with the same result (L2
+logistic regression has a single optimum; both stop at the same tolerance):
+
+- native: aslite/native/fastlr.c, liblinear's dual coordinate descent in C, reading the training rows
+  straight from the corpus arrays. ~2x faster than sklearn per fit (single-threaded, 657k papers).
+- sklearn: LogisticRegression(solver='liblinear', dual=True), the reference and the fallback.
+
+RANK_SOLVER picks one: auto (native when it is built, else sklearn), native (fail without it), sklearn.
+"""
+
+import os
+
+import numpy as np
+
+from aslite import native
+
+SOLVER = os.environ.get('RANK_SOLVER', 'auto')
+# stop tolerance (sklearn's tol): 20% fewer passes than sklearn's default 1e-4, and the rankings came out
+# identical to it (top 1000 of 16 training sets, 657k papers); 3e-2 began to swap neighbours in the top 25
+TOL = 3e-3
+MAX_ITER = 1000
+
+
+def backend():
+    """the backend logreg() uses now: 'native' or 'sklearn'"""
+    if SOLVER == 'sklearn':
+        return 'sklearn'
+    if native.load('fastlr') is not None:
+        return 'native'
+    if SOLVER == 'native':
+        raise RuntimeError("RANK_SOLVER=native but aslite/native isn't built: python aslite/native/build.py")
+    return 'sklearn'
+
+
+def logreg(features, feats, alpha, rows, y, weight, C, seed=0):
+    """
+    trains L2-regularized logistic regression on the corpus rows `rows` of the feature set `feats`
+    (tfidf, emb, concat; the embedding block scaled by alpha), labels y (1 / 0), sample weights `weight`
+    (the loss of row i counts C * weight[i]); returns (coef as float32 over the feats' columns, intercept)
+    """
+    if backend() == 'native':
+        return _native(features, feats, alpha, rows, y, weight, C, seed)
+    return _sklearn(features, feats, alpha, rows, y, weight, C)
+
+
+def _sklearn(features, feats, alpha, rows, y, weight, C):
+    from sklearn.linear_model import LogisticRegression
+
+    from aslite.rank import _rows
+
+    # the dual visits rows in random order: seeded, so a training set always gives the very same model
+    clf = LogisticRegression(C=C, solver='liblinear', max_iter=MAX_ITER, tol=TOL, dual=True, random_state=0)
+    clf.fit(_rows(features, feats, alpha, rows), y, sample_weight=weight)
+    return clf.coef_[0].astype(np.float32), float(clf.intercept_[0])
+
+
+def _arr(a, dtype):
+    """a C-contiguous array of dtype: the corpus' own memory-mapped array when it already is one"""
+    return np.ascontiguousarray(a, dtype=dtype)
+
+
+def _native(features, feats, alpha, rows, y, weight, C, seed):
+    import ctypes as c
+
+    lib = native.load('fastlr')
+    if not getattr(lib, '_typed', False):
+        P = c.c_void_p
+        lib.fastlr_train.argtypes = [P, P, P, c.c_int, c.c_int, P, c.c_int, c.c_float,
+                                     P, P, P, c.c_int, c.c_double, c.c_int, c.c_uint32, P, P]  # fmt: skip
+        lib.fastlr_train.restype = c.c_int
+        lib._typed = True
+    keep = []  # every array handed over stays referenced until the call returns
+    ptr = lambda a: keep.append(a) or a.ctypes.data  # noqa: E731
+
+    nt = d = 0
+    data = indices = indptr = emb = None
+    ptr64 = 0
+    if feats in ('tfidf', 'concat'):
+        x = features['x']
+        nt = x.shape[1]
+        data, indices = _arr(x.data, np.float32), _arr(x.indices, np.int32)
+        indptr = x.indptr if x.indptr.dtype in (np.int32, np.int64) else x.indptr.astype(np.int64)
+        indptr = np.ascontiguousarray(indptr)
+        ptr64 = int(indptr.dtype == np.int64)
+    if feats in ('emb', 'concat'):
+        emb = _arr(features['x_emb'], np.float32)
+        d = emb.shape[1]
+    if feats not in ('tfidf', 'emb', 'concat'):
+        raise ValueError(feats)
+
+    rows = _arr(rows, np.int64)
+    yy = _arr(np.where(np.asarray(y) > 0, 1.0, -1.0), np.float64)
+    cw = _arr(C * np.asarray(weight, dtype=np.float64), np.float64)
+    w = np.zeros(nt + d, dtype=np.float32)
+    b = np.zeros(1, dtype=np.float64)
+    passes = lib.fastlr_train(
+        ptr(data) if nt else None, ptr(indices) if nt else None, ptr(indptr) if nt else None, ptr64, nt,
+        ptr(emb) if d else None, d, float(alpha if feats == 'concat' else 1.0),  # alpha scales concat's block only
+        ptr(rows), ptr(yy), ptr(cw), len(rows),
+        TOL, MAX_ITER, int(seed) & 0xFFFFFFFF or 1, ptr(w), ptr(b),
+    )  # fmt: skip
+    if passes < 0:
+        raise MemoryError('fastlr_train')
+    return w, float(b[0])

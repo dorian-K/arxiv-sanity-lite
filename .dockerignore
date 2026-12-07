@@ -9,3 +9,4 @@ secret_key.txt
 *.ipynb
 .ipynb_checkpoints
 .DS_Store
+aslite/native/*.so

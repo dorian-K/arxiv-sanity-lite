@@ -35,8 +35,9 @@ import hashlib
 
 import numpy as np
 import scipy.sparse as sp
+
+from aslite import solvers
 from sklearn import svm
-from sklearn.linear_model import LogisticRegression
 
 FEATS = ('auto', 'tfidf', 'emb', 'concat', 'fusion')
 MODELS = ('auto', 'svm', 'logreg', 'lda')
@@ -261,14 +262,10 @@ def _fit(features, feats, alpha, pos, neg, model, C, opts, seed):
         rows = np.concatenate([pos, neg, rand])
         y = np.concatenate([np.ones(nP), np.zeros(nN), np.zeros(nR)])
         w = np.concatenate([np.full(nP, wP), np.full(nN, wN), np.full(nR, wR)])
-        # sklearn sums the weighted losses, so with these weights the total loss mass is
+        # the loss sums the weighted rows, so with these weights the total loss mass is
         # S+1 regardless of how many papers someone rated, which keeps C comparable
         # across users (the same point the paper makes about its nT correction)
-        # the dual: the same (unique) optimum as the primal, so the same ranking, but with a few
-        # thousand papers against 20k features it gets there 3-5x faster (0.9 s -> 0.09 s on 657k papers).
-        # the dual visits papers in random order: seeded, so the same training set gives the very same model
-        clf = LogisticRegression(C=C, solver='liblinear', max_iter=1000, dual=True, random_state=0)
-        clf.fit(_rows(features, feats, alpha, rows), y, sample_weight=w)
+        return solvers.logreg(features, feats, alpha, rows, y, w, C, seed)
 
     else:
         raise ValueError(f"unknown model {model!r}, options: {MODELS}")

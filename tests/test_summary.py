@@ -214,6 +214,7 @@ def test_every_paper_in_the_digest_mail_has_a_summary(features, corpus, monkeypa
     out = tmp_path / 'digest.html'
     monkeypatch.setenv('PUBLIC_URL', 'https://sanity.example.org')
     monkeypatch.setattr(sys, 'argv', ['send_emails.py', '--if-due', '--dry-run', '1', '--save', str(out)])
+    monkeypatch.setattr(time, 'sleep', lambda s: None)  # its pause between mails
     runpy.run_path(os.path.join(REPO, 'send_emails.py'), run_name='__main__')
     body = out.read_text()
     assert db.get_digest('alice')['sections'] == d['sections']  # the prepared one, not made again

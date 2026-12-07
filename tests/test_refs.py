@@ -475,6 +475,7 @@ def test_papers_from_other_sources_are_found_in_references_and_read_from_their_o
 
     pdf_refs = '\n'.join(f'[{i}] Some One. {corpus[b]["title"]}. In Venue, 2021.' for i in (1, 2, 3))
     monkeypatch.setattr(enrich_daemon.thumbs, 'pdf_text', lambda data: 'References\n' + pdf_refs)
+    monkeypatch.setattr(sources.ACL, 'allowed', lambda url: True)  # its robots.txt, read from the real site before
     site = fake_arxiv(monkeypatch, {f'https://aclanthology.org/{acl}.pdf': pdf_bytes()})
     run_daemon(monkeypatch)
     assert site == [f'https://aclanthology.org/{acl}.pdf']  # no html, no abstract page: the Anthology has neither

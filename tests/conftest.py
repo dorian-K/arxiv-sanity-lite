@@ -73,6 +73,21 @@ def write_corpus():
 
 
 @pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    """nothing here may reach a real site (one test read aclanthology.org's robots.txt for real)"""
+    import socket
+
+    real = socket.create_connection
+
+    def create_connection(address, *a, **k):
+        if address[0] not in ('localhost', '127.0.0.1', '::1'):
+            raise AssertionError(f'a test tried to connect to {address}')
+        return real(address, *a, **k)
+
+    monkeypatch.setattr(socket, 'create_connection', create_connection)
+
+
+@pytest.fixture(autouse=True)
 def no_pause_between_requests(monkeypatch):
     """the request slots (db.host_slot, arXiv's 3.5 s and up) still lock, but never wait: nothing here reaches a real site"""
     from aslite import db

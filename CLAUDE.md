@@ -63,7 +63,7 @@ uv run python enrich_daemon.py --once     # references + thumbnails of saved/dig
 uv run python eval.py run --source tags    # compare ranking variants on held-out liked papers
 ```
 
-Tests (`tests/conftest.py`) chdir into a temp dir with 60 fake papers from two separable topics, then run the real `compute.py` there. Before every commit, run them. Because the tests tag papers before loading any page, they don't catch fresh-install crashes, so check those against a live `flask run` on an empty data dir.
+Tests (`tests/conftest.py`) chdir into a temp dir with 120 fake papers from two separable topics (times from one `NOW` per run, so every test's corpus is identical); the real `compute.py` runs over it once per session (`_computed`) and the `features` fixture copies its data dir (that took the suite from ~3 min to ~30 s, keep it that way: a test that changes papers before computing runs compute.py itself). Request slots (`db.host_slot`) never pause in tests. Before every commit, run them. Because the tests tag papers before loading any page, they don't catch fresh-install crashes, so check those against a live `flask run` on an empty data dir.
 
 `eval.py` measures ranking quality. It compares every feature set × model combination by checking where held-out positives land in the ranking.
 

@@ -7,6 +7,7 @@ into it instead of touching the real data/.
 import importlib
 import os
 import random
+import shutil
 import subprocess
 import sys
 import time
@@ -26,9 +27,13 @@ TOPICS = {
 }
 
 
+# one clock for the whole run, so every test's corpus is the same and compute.py runs once (_computed)
+NOW = time.time()
+
+
 def make_paper(i, topic, rng):
     words = rng.choices(TOPICS[topic], k=40)
-    t = time.time() - i * 3600
+    t = NOW - i * 3600
     return {
         '_id': f'2601.{i:05d}',
         '_idv': f'2601.{i:05d}v1',
@@ -50,16 +55,9 @@ def no_arxiv_title_search(monkeypatch):
     monkeypatch.setattr(sources.ARXIV, 'by_title', lambda title, same=None: None)
 
 
-@pytest.fixture
-def corpus(tmp_path, monkeypatch):
-    """
-    temp working dir with data/papers.sqlite holding 120 papers: every 6th is about vision, the
-    rest about language. a minority topic, like a real tag, because every unlabeled paper is a
-    training negative and with half the corpus on-topic a weakly regularized model just
-    learns to push the unlabeled on-topic papers down
-    """
-    monkeypatch.chdir(tmp_path)
-    (tmp_path / 'data').mkdir()
+def write_corpus():
+    """data/papers.sqlite in the current dir: 120 papers, every 6th about vision, the rest about language"""
+    os.makedirs('data', exist_ok=True)
     from aslite.db import get_papers_db
 
     rng = random.Random(0)
@@ -72,14 +70,50 @@ def corpus(tmp_path, monkeypatch):
     return papers
 
 
+@pytest.fixture(autouse=True)
+def no_pause_between_requests(monkeypatch):
+    """the request slots (db.host_slot, arXiv's 3.5 s and up) still lock, but never wait: nothing here reaches a real site"""
+    from aslite import db
+
+    real = db.host_slot
+    monkeypatch.setattr(db, 'host_slot', lambda name, pause: real(name, 0))
+
+
+@pytest.fixture(scope='session')
+def _computed(tmp_path_factory):
+    """the corpus plus one compute.py run over it, made once; each test that wants features gets a copy"""
+    d = tmp_path_factory.mktemp('computed')
+    old = os.getcwd()
+    os.chdir(d)
+    try:
+        write_corpus()
+        subprocess.run(
+            [sys.executable, os.path.join(REPO, 'compute.py'), '--min_df', '1', '--max_df', '1.0'],
+            check=True,
+            capture_output=True,
+        )
+    finally:
+        os.chdir(old)
+    return d / 'data'
+
+
 @pytest.fixture
-def features(corpus):
-    """runs compute.py on the corpus, like the cron job would, and returns the features"""
-    subprocess.run(
-        [sys.executable, os.path.join(REPO, 'compute.py'), '--min_df', '1', '--max_df', '1.0'],
-        check=True,
-        capture_output=True,
-    )
+def corpus(tmp_path, monkeypatch):
+    """
+    temp working dir with data/papers.sqlite holding 120 papers: every 6th is about vision, the
+    rest about language. a minority topic, like a real tag, because every unlabeled paper is a
+    training negative and with half the corpus on-topic a weakly regularized model just
+    learns to push the unlabeled on-topic papers down
+    """
+    monkeypatch.chdir(tmp_path)
+    return write_corpus()
+
+
+@pytest.fixture
+def features(corpus, tmp_path, _computed):
+    """what compute.py makes of the corpus, as the cron job would: a copy of the one run (the corpus is the same each time)"""
+    shutil.rmtree(tmp_path / 'data')
+    shutil.copytree(_computed, tmp_path / 'data', symlinks=True)
     from aslite.db import load_features
 
     return load_features()

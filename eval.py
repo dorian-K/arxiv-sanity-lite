@@ -250,6 +250,104 @@ def run(args):
         print(f"\nwrote {args.out}")
 
 
+def shortlist_suite(features, ok, profiles_path='', n_random=200, seed=0):
+    """
+    training sets a two-stage ranking can get wrong: random single papers, papers of rare primary
+    categories, small tags on a rare topic (5 near papers of one category), the papers whose direction
+    lies least inside the index's first 96 principal directions (where a cut index failed), and real
+    profiles (likes and downvotes). {group: [(pos pids, neg pids)]}
+    """
+    from aslite.db import PapersDB
+
+    pids, P = features['pids'], features['ptoi']
+    okr = np.flatnonzero(ok)
+    rng = np.random.default_rng(seed)
+    suite = {'random': [([pids[i]], []) for i in rng.choice(okr, min(n_random, len(okr)), replace=False)]}
+    papers, cat = PapersDB(), {}
+    for i in range(0, len(okr), 5000):
+        for pid, p in papers.get_many([pids[r] for r in okr[i : i + 5000]]).items():
+            if p.get('tags'):
+                cat[pid] = p['tags'][0]['term']
+    by = defaultdict(list)
+    for pid, c in cat.items():
+        by[c].append(pid)
+    rare = sorted(c for c, v in by.items() if 100 <= len(v) < 0.005 * len(okr))
+    suite['rare category'] = [([p], []) for c in rare for p in rng.choice(by[c], 2, replace=False).tolist()]
+    E = features['x_emb']
+    tags = []
+    for c in rare[::2]:
+        rows = np.array([P[p] for p in by[c]])
+        d = np.asarray(E[rows], np.float32) @ np.asarray(E[P[rng.choice(by[c])]], np.float32)
+        tags.append(([by[c][i] for i in np.argsort(-d)[:5]], []))
+    suite['rare tag'] = tags
+    sample = np.asarray(E[okr[:: max(1, len(okr) // 50000)]], np.float64)
+    mu = sample.mean(axis=0)
+    vt = np.linalg.svd(sample - mu, full_matrices=False)[2][:96].T.astype(np.float32)
+    capt = np.full(len(pids), np.inf, dtype=np.float32)
+    for i in range(0, len(pids), 65536):
+        v = np.asarray(E[i : i + 65536], np.float32) - mu.astype(np.float32)
+        capt[i : i + 65536] = ((v @ vt) ** 2).sum(1) / ((v**2).sum(1) + 1e-12)
+    capt[~ok] = np.inf
+    suite['least captured'] = [([pids[i]], []) for i in np.argsort(capt)[:100]]
+    path = profiles_path or SI_PROFILES
+    if os.path.exists(path):
+        prof = json.load(open(path))
+        suite['profiles'] = [
+            ([x for x in p['pos'] if x in P], [x for x in p['neg'] if x in P])
+            for _, p in sorted(prof.items())
+            if any(x in P for x in p['pos'])
+        ]
+    return suite
+
+
+def shortlist(args):
+    """
+    does the two-stage ranking (rank.shortlist) keep the exact ranking's top? For each training set of
+    shortlist_suite, the model's top 25 / 100 among all papers against what the rough pass let through.
+    Run it after changing the rough index, COARSE_K, the embeddings or their model
+    """
+    from aslite import rank as R
+
+    features = dict(load_features())
+    if features.get('x_emb') is None:
+        raise SystemExit('no embeddings: rankings score every paper, there is no shortlist to check')
+    if args.dims:
+        R.COARSE_DIMS = args.dims
+    if args.dims or features.get('x_coarse') is None:
+        features['coarse_proj'], features['x_coarse'], features['coarse_scale'] = R.coarse_index(
+            features['x_emb'], features.get('emb_mask')
+        )
+    if args.k:
+        R.COARSE_K = args.k
+    ok = R.usable(features, 'emb')
+    ok = np.ones(len(features['pids']), dtype=bool) if ok is None else np.asarray(ok, dtype=bool)
+    print(f"index: {features['x_coarse'].shape[1]} dims, shortlist {R.COARSE_K} of {int(ok.sum())} papers")
+    worst = 100
+    for group, cases in shortlist_suite(features, ok, args.profiles, args.random).items():
+        kept, t = [], []
+        for pos, neg in cases:
+            t0 = time.perf_counter()
+            m, _ = R.fit(features, pos, neg, scores=False)
+            t.append(time.perf_counter() - t0)
+            if '_shortlist' not in m:
+                continue
+            cand = m.pop('_shortlist')[0]
+            _, s = R.fit(features, pos, neg, sketch=False)
+            top = np.argsort(-np.where(ok, s, -np.inf))[:100]
+            inn = np.isin(top, cand)
+            kept.append((int(inn[:25].sum()), int(inn.sum())))
+        if not kept:
+            print(f'{group:15} no shortlist (too few papers)')
+            continue
+        k = np.array(kept)
+        worst = min(worst, int(k[:, 1].min()))
+        print(
+            f"{group:15} {len(k):4d} sets | top 25 kept: min {k[:, 0].min():2d}, all of it {int((k[:, 0] == 25).sum())}/{len(k)} "
+            f"| top 100 kept: min {k[:, 1].min():3d}, mean {k[:, 1].mean():.2f} | fit {np.median(t) * 1000:.0f} ms"
+        )
+    print(f'worst top 100 kept: {worst}')
+
+
 # -----------------------------------------------------------------------------
 
 if __name__ == '__main__':
@@ -305,5 +403,11 @@ if __name__ == '__main__':
         'e.g. a copy made with another --embed_model, to compare embedding models',
     )
 
+    c = sub.add_parser('shortlist', help="check the two-stage ranking's rough pass against scoring every paper")
+    c.add_argument('--random', type=int, default=200, help='random single papers')
+    c.add_argument('--profiles', default='', help=f'profiles json (default {SI_PROFILES}, skipped if missing)')
+    c.add_argument('--dims', type=int, default=0, help='build the rough index with this many dimensions instead')
+    c.add_argument('--k', type=int, default=0, help='shortlist size instead of rank.COARSE_K')
+
     args = parser.parse_args()
-    {'prepare-si': prepare_si, 'run': run}[args.cmd](args)
+    {'prepare-si': prepare_si, 'run': run, 'shortlist': shortlist}[args.cmd](args)

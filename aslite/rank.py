@@ -64,10 +64,10 @@ DEFAULTS = dict(
     fusion_w=0.5,  # fusion: weight of the embedding model's score
     svm_neg_weight=5.0,  # svm: sample weight of downvoted papers (other negatives have 1)
     svm_max_neg=20000,  # svm: train on at most this many untagged papers (0 = all of them)
-    # logreg: number of random negatives. 5000 until Dec 2026; eval.py (si profiles, 657k papers, 30 profiles)
-    # rated 2500 the same (auc 0.9545 vs 0.9551, hard 0.7859 vs 0.7855, top 1% 0.627 both) at a third of
-    # the solver's time; 1000 began to slip (auc 0.9531, top 1% 0.620)
-    n_random=2500,
+    # logreg: number of random negatives. eval.py rated 2500 as good (si profiles), but it is a different
+    # model: against the original (a fresh draw of 5000 per training set) tags kept ~91 of their top 100,
+    # below the ~93 that the original kept against itself with another draw; 5000 sits exactly there
+    n_random=5000,
     S=5.0,  # logreg: total weight of negatives relative to positives
     V=0.8,  # logreg: share of negative weight on downvotes vs random papers
     lda_neg=0.25,  # lda: weight of the downvotes' mean in the reference point (the rest: all papers)
@@ -316,14 +316,15 @@ SKETCH_STRIDE = 4  # estimated from every 4th paper's score
 
 
 # two-stage ranking: a model's score is mostly decided by its embedding part, so a rough pass over the
-# embeddings shrunk to COARSE_DIMS (PCA, stored by save_features) finds the COARSE_K papers worth
-# scoring exactly; the rest of the corpus is never read (63 MB as int8 instead of 1.1 GB on 657k papers).
-# Checked against scoring every paper on 200 random single papers and 60 real profiles (657k papers):
-# 96 dims and 12k kept the exact top 25 in order 259/260 times (the other: 24 of 25), top 100 93-100,
-# mean 99.9. 64 dims looked as good on 16 training sets but lost a niche paper's neighbours (an
-# astronomy paper: 45 of its top 100, 17 of its top 25): a topic with little variance in the corpus
-# lies mostly outside the first principal directions. 128 dims with 10k: min 94, ~1 ms slower
-COARSE_DIMS = 96
+# embeddings as int8 finds the COARSE_K papers worth scoring exactly; the rest of the corpus is never read
+# (168 MB instead of 1.1 GB on 657k papers). The index keeps every dimension (a PCA rotation, so each
+# int8 scale fits its spread), nothing is cut: with 64 or 96 principal directions, papers on topics with
+# little variance in the corpus lost their neighbours (an astronomy paper kept 45 of its top 100; on the
+# 100 papers lying least inside the first 96 directions, 96 dims kept as few as 85). With all 256 on 657k
+# papers (eval.py shortlist: 200 random papers, 136 of rare categories, 34 small tags on rare topics, the
+# 100 least-captured papers, 60 real profiles) the exact top 25 was always kept and the top 100 99-100,
+# already at 8k; an index fitted on the oldest 80% of papers only did the same (new topics need no refit)
+COARSE_DIMS = 256
 COARSE_K = 12000
 COARSE_MIN = 100000  # fewer papers than this (a short time window) are scored exactly, all of them
 # the quantiles of the sketch come from every 128th paper, scored exactly (~0.7 points off at the median)

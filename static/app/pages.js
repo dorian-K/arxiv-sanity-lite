@@ -64,7 +64,7 @@ export const InspectPage = () => {
             <div class="rel_abs"><${MathText} text=${p.summary} /></div>
             <div class="rel_links">
                 <a href=${p.pdf}>pdf</a>
-                <a href=${'/?rank=pid&pid=' + p.id}>similar</a>
+                <a rel="nofollow" href=${'/?rank=pid&pid=' + p.id}>similar</a>
             </div>
         </article>
     </div>

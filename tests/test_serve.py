@@ -1125,3 +1125,27 @@ def test_a_fresh_model_ranks_with_the_scores_its_fit_made(client, corpus, monkey
     serve._rank_cache.clear()
     again = client.get(f'/ui/list?rank=pid&pid={pid}').get_json()['papers']  # the model from memory: scored now
     assert calls and [p['id'] for p in again] == [p['id'] for p in first]
+
+
+def test_visitors_get_similar_papers_by_embedding_without_training(client, corpus, monkeypatch):
+    """crawlers open "similar" for every paper: visitors get the nearest embeddings, logged-in users the trained model"""
+    import numpy as np
+
+    import serve
+
+    with serve.app.test_request_context():
+        f = dict(serve.get_features())
+    x = f['x'].toarray().astype(np.float32)
+    f['x_emb'] = x / np.linalg.norm(x, axis=1, keepdims=True)  # stand-in embeddings: the tfidf rows
+    monkeypatch.setattr(serve, 'get_features', lambda: f)
+    fits = []
+    real_fit = serve.fit
+    monkeypatch.setattr(serve, 'fit', lambda *a, **k: fits.append(1) or real_fit(*a, **k))
+    vision = [p for p in sorted(corpus) if corpus[p]['tags'][0]['term'] == 'cs.CV']
+
+    got = client.get(f'/ui/list?rank=pid&pid={vision[0]}').get_json()['papers']
+    assert fits == [] and got[0]['id'] == vision[0]
+    assert {p['id'] for p in got[:10]} <= set(vision)  # its own topic first
+    login(client)
+    client.get(f'/ui/list?rank=pid&pid={vision[1]}')
+    assert fits  # a logged-in user's "similar" is still the trained model

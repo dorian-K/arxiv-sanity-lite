@@ -973,6 +973,24 @@ def prefit(user, tags):
     get_model(load_features(), user, tags, pos, neg)
 
 
+# visitors' "similar papers" (crawlers are nearly all of them: ~80k a day from a headless Chrome swarm,
+# with one account on the site) are the papers nearest in embedding space: one product over the
+# embeddings (~0.04 s) instead of training a model (~0.25 s). logged-in users keep the trained model,
+# which eval.py rates better. VISITOR_NEAREST=0 gives visitors the model too
+VISITOR_NEAREST = os.environ.get('VISITOR_NEAREST', '1') != '0'
+
+
+def nearest_model(features, pid):
+    """a "model" whose score is the cosine of each paper's embedding with pid's (rows are L2-normalized); None without one"""
+    row = features['ptoi'].get(pid)
+    ok = usable(features, 'emb')
+    if row is None or features.get('x_emb') is None or (ok is not None and not ok[row]):
+        return None
+    coef = np.array(features['x_emb'][row], dtype=np.float32)
+    part = {'feats': 'emb', 'coef': coef, 'b': 0.0, 'w': 1.0, 'mu': 0.0, 'sd': 1.0}
+    return {'feats': 'emb', 'model': 'nearest', 'alpha': 1.0, 'parts': [part], 'words': []}
+
+
 def svm_rank(tags: str = '', pid: str = '', C=None, feats='auto', model='auto'):
     """
     (model, unindexed, n_pos): the model that ranks by these tags of the page's owner (or by
@@ -983,6 +1001,10 @@ def svm_rank(tags: str = '', pid: str = '', C=None, feats='auto', model='auto'):
     if not (tags or pid) or not features_exist():  # no features before compute.py's first run
         return None, 0, 0
     features = get_features()
+    if pid and not g.get('user') and VISITOR_NEAREST:
+        m = nearest_model(features, pid)
+        if m is not None:
+            return m, 0, 1
     if pid:
         pos, neg = {pid}, set()
     else:
@@ -1070,7 +1092,7 @@ def _model_ranking(m, opt_time_filter, skip_have, scope=None, limit=None, publis
         keep = np.sort(keep[np.argpartition(-s[keep], limit - 1)[:limit]])
     order = keep[np.argsort(-s[keep], kind='stable')]
     pids = features['pids']
-    return [pids[r] for r in rows[order]], s[order].tolist(), pct(m, s[order])
+    return [pids[r] for r in rows[order]], s[order].tolist(), (pct(m, s[order]) if 'top' in m else [])
 
 
 def saved_rank(tags: str = '', neg=False):

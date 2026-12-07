@@ -640,8 +640,8 @@ const Selected = ({ n, res, m, queue, cited, out, busy, error, onExpand, onAnaly
             ${n.state === 'new' && res.enrich_on && m.logged_in ? html`<button type="button" class="btn btn-small btn-primary" disabled=${busy}
                 onClick=${() => onAnalyze(n.id)} title=${'the server reads its reference list from ' + n.source + ', about a minute'}>Read its references</button>` : null}
             ${n.state === 'new' && !m.logged_in ? html`<span class="muted small"><a href="/profile">Log in</a> to have its references read.</span>` : null}
-            ${!isCenter ? html`<a class="btn btn-small" href=${'/graph?pid=' + n.id} title="a new graph around this paper">Start from here</a>` : null}
-            ${n.here ? html`<a class="btn btn-small" href=${'/?rank=pid&pid=' + n.id} title="papers like it, by their text">Similar</a>` : null}
+            ${!isCenter ? html`<a rel="nofollow" class="btn btn-small" href=${'/graph?pid=' + n.id} title="a new graph around this paper">Start from here</a>` : null}
+            ${n.here ? html`<a rel="nofollow" class="btn btn-small" href=${'/?rank=pid&pid=' + n.id} title="papers like it, by their text">Similar</a>` : null}
             <a class="btn btn-small" href=${n.pdf}>pdf</a>
         </div>
     </div>`;

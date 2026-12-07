@@ -72,9 +72,13 @@ def write_corpus():
     return papers
 
 
-@pytest.fixture(autouse=True)
-def no_network(monkeypatch):
-    """nothing here may reach a real site (one test read aclanthology.org's robots.txt for real)"""
+@pytest.fixture(autouse=True, scope='session')
+def no_network():
+    """
+    nothing here may reach a real site (one test read aclanthology.org's robots.txt for real). for the
+    whole run, not per test: a background thread a test started (summaries) can outlive the test's
+    monkeypatches and once reached OpenRouter with the real summary.ask
+    """
     import socket
 
     real = socket.create_connection
@@ -84,7 +88,9 @@ def no_network(monkeypatch):
             raise AssertionError(f'a test tried to connect to {address}')
         return real(address, *a, **k)
 
-    monkeypatch.setattr(socket, 'create_connection', create_connection)
+    socket.create_connection = create_connection
+    yield
+    socket.create_connection = real
 
 
 @pytest.fixture(autouse=True)

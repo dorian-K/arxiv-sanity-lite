@@ -81,6 +81,30 @@ def no_pause_between_requests(monkeypatch):
     monkeypatch.setattr(db, 'host_slot', lambda name, pause: real(name, 0))
 
 
+@pytest.fixture(autouse=True, scope='session')
+def reused_url_builders():
+    """
+    the client fixture reloads serve.py for every test, and werkzeug compiles two url builders per
+    route through ast and compile() each time (~40 ms of each reload). A builder depends only on the
+    rule's parsed parts, its defaults and append_unknown (it gets the rule itself as its first
+    argument), so the same rule takes the one compiled before
+    """
+    from werkzeug.routing.rules import Rule
+
+    real = Rule._compile_builder
+    made = {}
+
+    def compile_builder(self, append_unknown=True):
+        key = (self.rule, tuple(self._trace), repr(sorted((self.defaults or {}).items())), append_unknown)
+        if key not in made:
+            made[key] = real(self, append_unknown)
+        return made[key]
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(Rule, '_compile_builder', compile_builder)
+        yield
+
+
 @pytest.fixture(autouse=True)
 def cheap_password_hashes(monkeypatch):
     """scrypt (werkzeug's default) takes ~0.1 s per hash and login: one pbkdf2 round here, still a real salted hash"""

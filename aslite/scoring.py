@@ -54,7 +54,7 @@ def rough_top(features, q, rows, ok, k):
     if backend() == 'native' and contiguous and x8.flags['C_CONTIGUOUS']:
         lo, hi = (0, n_all) if rows is None else (rows.start or 0, n_all if rows.stop is None else rows.stop)
         q8 = np.round(qs / (np.abs(qs).max() or 1.0) * 127).astype(np.int8)
-        okb = np.ascontiguousarray(ok, dtype=np.uint8)
+        okb = ok.view(np.uint8) if ok.dtype == bool and ok.flags['C_CONTIGUOUS'] else np.ascontiguousarray(ok, np.uint8)
         cap = min(hi - lo, 2 * k + 65536)
         out = np.empty(max(cap, 1), dtype=np.int64)
         m = native.load('fastscore').fastscore_rough_top(
@@ -77,9 +77,10 @@ def rough_top(features, q, rows, ok, k):
 
 
 def exact(features, m, rows):
-    """model m's scores of the papers in rows (an index array), as rank.apply gives them"""
+    """model m's scores of the papers in rows (an index array; None: all of them), as rank.apply gives them"""
     from aslite.rank import apply
 
+    rows = np.arange(features['x'].shape[0]) if rows is None else rows
     rows = np.ascontiguousarray(rows, dtype=np.int64)
     p = m['parts'][0] if len(m['parts']) == 1 else None
     if p is None or p['feats'] not in ('tfidf', 'emb', 'concat') or backend() != 'native':

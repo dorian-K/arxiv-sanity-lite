@@ -48,45 +48,44 @@ __attribute__((target("avx2"))) static void rough_avx2(const int8_t *index, int 
  */
 int64_t fastscore_rough_top(const int8_t *index, int dims, int64_t lo, int64_t hi, const uint8_t *ok,
                             const int8_t *q, int64_t k, int64_t *out, int64_t cap) {
+    /* one buffer per thread, kept between calls: a fresh 2.6 MB each time cost page faults */
+    static __thread int32_t *s = NULL;
+    static __thread int64_t s_cap = 0;
     int64_t n = hi - lo;
-    int32_t *s = malloc(sizeof(int32_t) * (n ? n : 1));
-    if (!s) return -1;
+    if (n > s_cap) {
+        free(s);
+        s = malloc(sizeof(int32_t) * (n ? n : 1));
+        s_cap = s ? n : 0;
+        if (!s) return -1;
+    }
 #if defined(__x86_64__)
     if (dims % 16 == 0 && dims <= 256 && __builtin_cpu_supports("avx2"))
         rough_avx2(index, dims, lo, n, q, s);
     else
 #endif
         rough_plain(index, dims, lo, n, q, s);
-    int32_t mn = INT32_MAX, mx = INT32_MIN;
+    /* the scores' range bounds the histogram: |score| <= 127 * 127 * dims */
+    enum { BINS = 1 << 16 };
+    static __thread int64_t *hist = NULL;
+    if (!hist && !(hist = malloc(sizeof(int64_t) * BINS))) return -1;
+    memset(hist, 0, sizeof(int64_t) * BINS);
+    int64_t span = 2 * (int64_t)127 * 127 * dims + 1;
+    int shift = 0;
+    while ((span >> shift) >= BINS) shift++;
+    int64_t off = (int64_t)127 * 127 * dims;
     for (int64_t i = 0; i < n; i++) {
         if (ok && !ok[i]) { s[i] = INT32_MIN; continue; }
-        if (s[i] < mn) mn = s[i];
-        if (s[i] > mx) mx = s[i];
+        hist[(s[i] + off) >> shift]++;
     }
-    int64_t m = 0;
-    if (mx >= mn) {
-        enum { BINS = 4096 };
-        int64_t *hist = calloc(BINS, sizeof(int64_t));
-        if (!hist) { free(s); return -1; }
-        double width = ((double)mx - mn + 1) / BINS;
-        float inv = (float)(1.0 / width);
-        for (int64_t i = 0; i < n; i++)
-            if (s[i] != INT32_MIN) {
-                int bin = (int)((float)(s[i] - mn) * inv);
-                hist[bin < BINS ? bin : BINS - 1]++;
-            }
-        int64_t seen = 0;
-        int b = BINS - 1;
-        for (; b > 0; b--) {
-            seen += hist[b];
-            if (seen >= k) break;
-        }
-        int32_t cut = (int32_t)ceil(mn + b * width);
-        for (int64_t i = 0; i < n && m < cap; i++)
-            if (s[i] != INT32_MIN && s[i] >= cut) out[m++] = i;
-        free(hist);
+    int64_t seen = 0;
+    int b = BINS - 1;
+    for (; b > 0; b--) {
+        seen += hist[b];
+        if (seen >= k) break;
     }
-    free(s);
+    int64_t cut = ((int64_t)b << shift) - off, m = 0;
+    for (int64_t i = 0; i < n && m < cap; i++)
+        if (s[i] != INT32_MIN && s[i] >= cut) out[m++] = i;
     return m;
 }
 

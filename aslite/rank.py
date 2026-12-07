@@ -294,8 +294,17 @@ def _top_words(features, coef_tfidf):
     ivocab = features.get('_ivocab')
     if ivocab is None:
         ivocab = features['_ivocab'] = {v: k for k, v in features['vocab'].items()}
-    sortix = np.argsort(-coef_tfidf)
-    return [{'word': ivocab[ix], 'weight': float(coef_tfidf[ix])} for ix in list(sortix[:40]) + list(sortix[-20:])]
+    c = np.asarray(coef_tfidf)
+    if len(c) > 120:  # only the ends are needed: no sort of the whole vocabulary
+        top = np.argpartition(-c, 39)[:40]
+        bottom = np.argpartition(c, 19)[:20]
+        sortix = np.concatenate(
+            [top[np.argsort(-c[top], kind='stable')], bottom[np.argsort(-c[bottom], kind='stable')]]
+        )
+    else:
+        full = np.argsort(-c)
+        sortix = np.concatenate([full[:40], full[-20:]])
+    return [{'word': ivocab[ix], 'weight': float(c[ix])} for ix in sortix]
 
 
 SKETCH_TOP = 5000  # the scores of this many best papers are kept exactly, for "top 0.01%"
@@ -351,7 +360,7 @@ def coarse_query(features, m):
     return features['coarse_proj'].T @ np.asarray(we, dtype=np.float32)
 
 
-def shortlist(features, m, rows, ok, k=None):
+def shortlist(features, m, rows, ok, k=None, n_ok=None):
     """
     positions (into rows: None/slice for all/a range, else an index array) of the papers worth scoring
     exactly: the k best of the rough pass among those where ok. None if there is no rough pass for m
@@ -359,10 +368,28 @@ def shortlist(features, m, rows, ok, k=None):
     """
     k = k or COARSE_K
     q = coarse_query(features, m)
-    cand = np.flatnonzero(ok)
-    if q is None or len(cand) < max(COARSE_MIN, 2 * k):
+    if q is None or (n_ok if n_ok is not None else int(np.count_nonzero(ok))) < max(COARSE_MIN, 2 * k):
         return None
     return scoring.rough_top(features, q, rows, ok, k)
+
+
+def _scorable(features, feats):
+    """
+    (mask, count, sample) of the papers a model on feats ranks, per features (computed once): the mask
+    as bool, and every SKETCH_SAMPLE-th of them copied into a small features dict of their own, so
+    scoring the sample for the sketch reads contiguous rows instead of 10k scattered ones
+    """
+    cache = features.setdefault('_scorable', {})
+    key = ('tfidf' if feats == 'tfidf' else 'emb', id(features['pids']), SKETCH_SAMPLE)
+    if key not in cache:
+        ok = usable(features, feats)
+        okm = np.ones(len(features['pids']), dtype=bool) if ok is None else np.ascontiguousarray(ok, dtype=bool)
+        rows = np.flatnonzero(okm)[::SKETCH_SAMPLE]
+        sample = {'x': features['x'][rows], 'pids': [features['pids'][r] for r in rows]}
+        if features.get('x_emb') is not None:
+            sample['x_emb'] = np.ascontiguousarray(features['x_emb'][rows], dtype=np.float32)
+        cache[key] = (okm, int(okm.sum()), sample)
+    return cache[key]
 
 
 def _sketch(m, ranked, n):
@@ -439,15 +466,12 @@ def fit(features, pos_pids, neg_pids=(), feats='auto', model='auto', C=None, ske
     if sketch and not scores:
         # scores=False: the caller only wants the model, so the sketch comes from the rough pass (the
         # exact top among its shortlist) and a fixed sample of papers, instead of scoring every paper
-        ok = usable(features, feats)
-        n = len(features['pids'])
-        okm = np.ones(n, dtype=bool) if ok is None else ok
-        cand = shortlist(features, m, None, okm)
+        okm, n_ok, sample = _scorable(features, feats)
+        cand = shortlist(features, m, None, okm, n_ok=n_ok)
         if cand is not None:
-            sample = np.flatnonzero(okm)[::SKETCH_SAMPLE]
             exact = scoring.exact(features, m, cand)
-            _sketch(m, exact, int(okm.sum()))
-            m['quantiles'] = np.quantile(scoring.exact(features, m, sample), np.linspace(0, 1, SKETCH_QUANTILES))
+            _sketch(m, exact, n_ok)
+            m['quantiles'] = np.quantile(scoring.exact(sample, m, None), np.linspace(0, 1, SKETCH_QUANTILES))
             # the shortlist's exact scores, for the ranking right after (serve.get_model takes it out of m)
             m['_shortlist'] = (cand, exact)
             return m, None

@@ -14,7 +14,10 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SOURCES = {'fastlr': 'fastlr.c'}  # library name -> source; a new native module is one more line
+SOURCES = {
+    'fastlr': 'fastlr.c',
+    'fastscore': 'fastscore.c',
+}  # library name -> source; a new native module is one more line
 
 
 def lib_path(name):

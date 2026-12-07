@@ -36,7 +36,7 @@ import hashlib
 import numpy as np
 import scipy.sparse as sp
 
-from aslite import solvers
+from aslite import scoring, solvers
 from sklearn import svm
 
 FEATS = ('auto', 'tfidf', 'emb', 'concat', 'fusion')
@@ -289,7 +289,7 @@ SKETCH_STRIDE = 4  # estimated from every 4th paper's score
 # two-stage ranking: a model's score is mostly decided by its embedding part, so a rough pass over the
 # embeddings shrunk to COARSE_DIMS (PCA, stored by save_features) finds the COARSE_K papers worth
 # scoring exactly; the rest of the corpus is never read. on 657k papers that read 160 MB instead of
-# 1.1 GB, and the exact top 25 came out identical (in order) for every paper and tag tried, top 100
+# 1.1 GB (40 MB as int8), and the exact top 25 came out identical (in order) for every paper and tag tried, top 100
 # nearly always (97-100 of 100); a 32-dim index lost up to 12 of the top 100, so don't go below 64
 COARSE_DIMS = 64
 COARSE_K = 20000
@@ -300,22 +300,29 @@ SKETCH_SAMPLE = (
 
 
 def coarse_index(x_emb, mask=None, n_sample=50000):
-    """(projection, index): the top COARSE_DIMS principal directions of the embeddings and every paper's coordinates on them"""
+    """
+    (projection, index, scale): the top COARSE_DIMS principal directions of the embeddings, every
+    paper's coordinates on them as int8, and the scale of each dimension (coordinate = int8 * scale)
+    """
     e = np.asarray(x_emb)
     pool = np.arange(len(e)) if mask is None else np.flatnonzero(np.asarray(mask, dtype=bool))
     rows = np.sort(np.random.default_rng(0).choice(pool, size=min(len(pool), n_sample), replace=False))
     sample = np.asarray(e[rows], dtype=np.float64)
     vt = np.linalg.svd(sample - sample.mean(axis=0), full_matrices=False)[2]
     proj = np.ascontiguousarray(vt[: min(COARSE_DIMS, len(vt))].T, dtype=np.float32)
-    out = np.empty((len(e), proj.shape[1]), dtype=np.float32)
-    for i in range(0, len(e), 65536):  # in chunks: no float64 copy of all embeddings
-        out[i : i + 65536] = np.asarray(e[i : i + 65536], dtype=np.float32) @ proj
-    return proj, out
+    # the scale per dimension from the sample (rarer values beyond it are clipped: only the rough pass sees them)
+    scale = (np.abs(sample.astype(np.float32) @ proj).max(axis=0) / 127).astype(np.float32)
+    scale[scale == 0] = 1.0
+    out = np.empty((len(e), proj.shape[1]), dtype=np.int8)
+    for i in range(0, len(e), 65536):  # in chunks: no float copy of all embeddings
+        f = np.asarray(e[i : i + 65536], dtype=np.float32) @ proj / scale
+        out[i : i + 65536] = np.clip(np.round(f), -127, 127)
+    return proj, out, scale
 
 
 def coarse_query(features, m):
     """the rough pass's weights for model m (scores = x_coarse @ them), None when it can't take one"""
-    if features.get('x_coarse') is None or len(m['parts']) != 1:
+    if features.get('x_coarse') is None or features.get('coarse_scale') is None or len(m['parts']) != 1:
         return None
     p = m['parts'][0]
     if p['feats'] == 'emb':
@@ -338,10 +345,7 @@ def shortlist(features, m, rows, ok, k=None):
     cand = np.flatnonzero(ok)
     if q is None or len(cand) < max(COARSE_MIN, 2 * k):
         return None
-    rough = (_sel(features['x_coarse'], rows) @ q)[cand]
-    cand = cand[np.argpartition(-rough, k - 1)[:k]]
-    cand.sort()
-    return cand
+    return scoring.rough_top(features, q, rows, ok, k)
 
 
 def _sketch(m, ranked, n):
@@ -424,9 +428,9 @@ def fit(features, pos_pids, neg_pids=(), feats='auto', model='auto', C=None, ske
         cand = shortlist(features, m, None, okm)
         if cand is not None:
             sample = np.flatnonzero(okm)[::SKETCH_SAMPLE]
-            exact = apply(features, m, cand)
+            exact = scoring.exact(features, m, cand)
             _sketch(m, exact, int(okm.sum()))
-            m['quantiles'] = np.quantile(apply(features, m, sample), np.linspace(0, 1, SKETCH_QUANTILES))
+            m['quantiles'] = np.quantile(scoring.exact(features, m, sample), np.linspace(0, 1, SKETCH_QUANTILES))
             # the shortlist's exact scores, for the ranking right after (serve.get_model takes it out of m)
             m['_shortlist'] = (cand, exact)
             return m, None

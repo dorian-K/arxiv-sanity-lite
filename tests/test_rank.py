@@ -128,7 +128,7 @@ def test_two_stage_ranking_finds_the_same_top_papers(features, monkeypatch):
     from aslite import rank as R
 
     f = with_fake_embeddings(features)
-    f['coarse_proj'], f['x_coarse'] = R.coarse_index(f['x_emb'])
+    f['coarse_proj'], f['x_coarse'], f['coarse_scale'] = R.coarse_index(f['x_emb'])
     monkeypatch.setattr(R, 'COARSE_MIN', 10)  # the test corpus is tiny: shortlist 60 of 120
     monkeypatch.setattr(R, 'COARSE_K', 60)
     monkeypatch.setattr(R, 'SKETCH_SAMPLE', 1)
@@ -155,7 +155,9 @@ def test_saved_features_carry_the_rough_index_and_old_ones_load_without(features
     db.save_features({k: v for k, v in f.items() if k != 'ptoi'})
     again = db.load_features()
     assert again['x_coarse'].shape == (len(f['pids']), min(R.COARSE_DIMS, 16))
-    np.testing.assert_allclose(again['x_coarse'], np.asarray(f['x_emb']) @ again['coarse_proj'], atol=1e-5)
+    assert again['x_coarse'].dtype == np.int8
+    exact = np.asarray(f['x_emb']) @ again['coarse_proj']
+    assert np.all(np.abs(again['x_coarse'] * again['coarse_scale'] - exact) <= again['coarse_scale'] * 0.5 + 1e-6)
     cur = os.path.realpath(os.path.join('data', 'features', 'current'))
     os.remove(os.path.join(cur, 'x_coarse.npy'))  # a features dir from before the index
     os.remove(os.path.join(cur, 'coarse_proj.npy'))

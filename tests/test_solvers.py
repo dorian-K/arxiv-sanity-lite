@@ -73,3 +73,44 @@ def test_a_library_from_another_version_is_not_used(tmp_path, monkeypatch, built
     native._libs.clear()
     assert native.load('fastlr') is None
     native._libs.clear()
+
+
+@pytest.fixture
+def with_index(features):
+    f = with_fake_embeddings(features)
+    f['coarse_proj'], f['x_coarse'], f['coarse_scale'] = rank.coarse_index(f['x_emb'])
+    return f
+
+
+@pytest.mark.parametrize('feats', ['tfidf', 'emb', 'concat'])
+def test_native_exact_scores_are_rank_apply(with_index, built, monkeypatch, feats):
+    from aslite import scoring
+
+    f = with_index
+    m, s = rank.fit(f, vision_pids(f)[:3], feats=feats, sketch=False)
+    rows = np.array([5, 0, 77, 119, 3])  # any order
+    monkeypatch.setattr(scoring, 'SCORER', 'native')
+    np.testing.assert_allclose(scoring.exact(f, m, rows), s[rows], rtol=1e-5, atol=1e-5)
+    monkeypatch.setattr(scoring, 'SCORER', 'numpy')
+    np.testing.assert_allclose(scoring.exact(f, m, rows), s[rows], rtol=1e-6)
+
+
+def test_native_rough_pass_picks_what_numpy_picks(with_index, built, monkeypatch):
+    from aslite import scoring
+
+    f = with_index
+    m, _ = rank.fit(f, vision_pids(f)[:3], sketch=False)
+    q = rank.coarse_query(f, m)
+    ok = np.ones(len(f['pids']), dtype=bool)
+    ok[::7] = False  # left out: never picked
+    got = {}
+    for be in ('native', 'numpy'):
+        monkeypatch.setattr(scoring, 'SCORER', be)
+        got[be] = scoring.rough_top(f, q, None, ok, 30)
+        assert len(got[be]) >= 30 and ok[got[be]].all() and np.all(np.diff(got[be]) > 0)
+        part = scoring.rough_top(f, q, slice(40, 120), ok[40:], 10)  # a range: positions within it
+        assert len(part) >= 10 and part.max() < 80 and ok[40:][part].all()
+    # the native pass takes everything down to the cut's histogram bin: a few more, never other ones
+    rough = f['x_coarse'].astype(np.float32) @ (q * f['coarse_scale'])
+    rough[~ok] = -np.inf
+    assert set(np.argsort(-rough)[:25]) <= set(got['native']) and set(np.argsort(-rough)[:25]) <= set(got['numpy'])

@@ -41,6 +41,7 @@ from aslite.db import get_papers_db, get_secret_key, load_features, features_exi
 from aslite.arxiv import OLD_ARXIV_ID_RE, categories_text
 from aslite import sources
 from aslite.sources import find_paper_id, is_paper_id, source_of
+from aslite import scoring
 from aslite.rank import (
     fit,
     shortlist,
@@ -1087,7 +1088,7 @@ def _model_ranking(m, opt_time_filter, skip_have, scope=None, limit=None, publis
             s = apply(features, m, sel)
         else:
             s = np.full(len(rows), -np.inf)
-            s[cand] = apply(features, m, rows[cand])
+            s[cand] = scoring.exact(features, m, rows[cand])
             ok = np.zeros(len(rows), dtype=bool)
             ok[cand] = True
     keep = np.flatnonzero(ok)

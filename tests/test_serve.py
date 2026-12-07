@@ -1179,6 +1179,6 @@ def test_pages_rank_with_the_rough_pass_like_without(client, corpus, monkeypatch
 
     f['x_coarse'] = None
     plain = page()
-    f['coarse_proj'], f['x_coarse'] = R.coarse_index(f['x_emb'])
+    f['coarse_proj'], f['x_coarse'], f['coarse_scale'] = R.coarse_index(f['x_emb'])
     assert page() == plain and calls == []  # trained now: the fit's shortlist is taken over
     assert page(fresh_model=False) == plain and len(calls) == 1 and len(calls[0]) == 60  # a model from memory: its own

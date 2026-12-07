@@ -1707,7 +1707,7 @@ class EmbeddingCache:
 # arrays are memory-mapped: all processes share them through the page cache, and a
 # process that is still using an old version keeps its mapping after it is deleted.
 
-_ARRAYS = ('x_data', 'x_indices', 'x_indptr', 'x_emb', 'emb_mask', 'x_time', 'x_coarse', 'coarse_proj')
+_ARRAYS = ('x_data', 'x_indices', 'x_indptr', 'x_emb', 'emb_mask', 'x_time', 'x_coarse', 'coarse_proj', 'coarse_scale')
 
 
 def features_exist(path=None):
@@ -1734,14 +1734,17 @@ def save_features(features):
         # the embeddings shrunk to a few dimensions, for the rough first pass of a ranking (rank.coarse_index)
         from aslite.rank import coarse_index
 
-        arrays['coarse_proj'], arrays['x_coarse'] = coarse_index(features['x_emb'], features.get('emb_mask'))
+        arrays['coarse_proj'], arrays['x_coarse'], arrays['coarse_scale'] = coarse_index(
+            features['x_emb'], features.get('emb_mask')
+        )
     for k, v in arrays.items():
         np.save(os.path.join(d, k + '.npy'), v)
     # (keys with _ are what load_features adds)
     meta = {
         k: v
         for k, v in features.items()
-        if k not in ('x', 'x_emb', 'emb_mask', 'x_time', 'x_coarse', 'coarse_proj', 'ptoi') and not k.startswith('_')
+        if k not in ('x', 'x_emb', 'emb_mask', 'x_time', 'x_coarse', 'coarse_proj', 'coarse_scale', 'ptoi')
+        and not k.startswith('_')
     }
     meta['x_shape'] = x.shape
     with open(os.path.join(d, 'meta.p'), 'wb') as f:
@@ -1770,8 +1773,11 @@ def _load(d):
     features['x_emb'] = a.get('x_emb')
     features['emb_mask'] = a.get('emb_mask')  # None: every paper has an embedding
     features['x_time'] = a.get('x_time')  # None: made before rows were reused (compute.py)
-    features['x_coarse'] = a.get('x_coarse')  # None: made before the rough pass (rankings then score every paper)
+    # None: made before the rough pass (rankings then score every paper); an index from before it was int8 is left out
+    coarse = a.get('x_coarse')
+    features['x_coarse'] = coarse if coarse is not None and coarse.dtype == np.int8 else None
     features['coarse_proj'] = a.get('coarse_proj')
+    features['coarse_scale'] = a.get('coarse_scale')
     return features
 
 

@@ -273,7 +273,8 @@ def test_export_and_delete_account(client, corpus):
     data = json.loads(r.data)
     assert 'attachment' in r.headers['Content-Disposition']
     assert data['username'] == 'alice' and data['tags'] == {'cv': {'liked': [pid]}}
-    assert 'pw_hash' not in r.data.decode() and 'scrypt' not in r.data.decode()
+    pw_hash = db.get_user('alice')['pw_hash']  # pbkdf2 here (conftest), scrypt on the site
+    assert 'pw_hash' not in r.data.decode() and pw_hash.split('$')[-1] not in r.data.decode()
     assert client.post('/delete_account', data={'password': 'wrong one'}).status_code == 403
     assert db.get_user('alice') is not None
     assert client.post('/delete_account', data={'password': 'correct horse'}).get_json() == {'ok': True}

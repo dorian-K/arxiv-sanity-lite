@@ -887,7 +887,9 @@ def get_model(features, user, tags, pos, neg, feats='auto', model='auto', C=None
                 print("reading a cached model failed: %s" % (e,))
         if m is None:
             t0 = time.perf_counter()
-            m, _ = fit(features, pos, neg, feats, model, C)
+            m, scores = fit(features, pos, neg, feats, model, C)
+            if has_request_context():
+                g.fresh_scores = (m, scores)  # every paper's score, so _model_ranking needn't score them again
             metrics.record('model training', time.perf_counter() - t0, who() if has_request_context() else 'user')
             if m is not None and stored:
                 try:
@@ -1048,7 +1050,11 @@ def _model_ranking(m, opt_time_filter, skip_have, scope=None, limit=None, publis
         rows, sel = np.arange(n), None
     if not len(rows):
         return [], [], []
-    s = apply(features, m, sel)
+    fresh = g.get('fresh_scores')
+    if fresh and fresh[0] is m and len(fresh[1]) == n:  # trained in this request: fit scored every paper
+        s = fresh[1] if sel is None else fresh[1][sel]
+    else:
+        s = apply(features, m, sel)
     ok = np.ones(len(rows), dtype=bool)
     if skip_have:
         ptoi = features['ptoi']

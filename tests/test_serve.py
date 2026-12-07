@@ -1110,3 +1110,18 @@ def test_search_results_say_what_to_mark(client):
     g = client.get('/ui/list?q=learning to rank').get_json()['gvars']
     assert g['highlight'] == [['learning', False], ['to', True], ['rank', False]]
     assert client.get('/ui/list?rank=time').get_json()['gvars']['highlight'] == []
+
+
+def test_a_fresh_model_ranks_with_the_scores_its_fit_made(client, corpus, monkeypatch):
+    """fit scores every paper anyway (for "top x%"): the page that trained the model doesn't score them twice"""
+    import serve
+
+    calls = []
+    real = serve.apply
+    monkeypatch.setattr(serve, 'apply', lambda *a, **k: calls.append(1) or real(*a, **k))
+    pid = sorted(corpus)[5]
+    first = client.get(f'/ui/list?rank=pid&pid={pid}').get_json()['papers']
+    assert first and calls == []
+    serve._rank_cache.clear()
+    again = client.get(f'/ui/list?rank=pid&pid={pid}').get_json()['papers']  # the model from memory: scored now
+    assert calls and [p['id'] for p in again] == [p['id'] for p in first]

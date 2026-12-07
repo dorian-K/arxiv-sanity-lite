@@ -64,7 +64,10 @@ DEFAULTS = dict(
     fusion_w=0.5,  # fusion: weight of the embedding model's score
     svm_neg_weight=5.0,  # svm: sample weight of downvoted papers (other negatives have 1)
     svm_max_neg=20000,  # svm: train on at most this many untagged papers (0 = all of them)
-    n_random=5000,  # logreg: number of random negatives
+    # logreg: number of random negatives. 5000 until Dec 2026; eval.py (si profiles, 657k papers, 30 profiles)
+    # rated 2500 the same (auc 0.9545 vs 0.9551, hard 0.7859 vs 0.7855, top 1% 0.627 both) at a third of
+    # the solver's time; 1000 began to slip (auc 0.9531, top 1% 0.620)
+    n_random=2500,
     S=5.0,  # logreg: total weight of negatives relative to positives
     V=0.8,  # logreg: share of negative weight on downvotes vs random papers
     lda_neg=0.25,  # lda: weight of the downvotes' mean in the reference point (the rest: all papers)

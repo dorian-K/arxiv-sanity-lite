@@ -1,5 +1,5 @@
 // the digest, one paper's words, the stats and the text pages (about, privacy, imprint)
-import { html, setShared, me, api, useData, location, canEdit, Err, useAction, LoadError } from 'app/lib';
+import { html, setShared, me, api, useData, location, canEdit, Err, useAction, LoadError, costly } from 'app/lib';
 import { Page, ViewSwitch, DigestSections, WordList, ViewBanner, withMadeTags } from 'app/papers';
 import { MathText } from 'app/math';
 
@@ -64,7 +64,7 @@ export const InspectPage = () => {
             <div class="rel_abs"><${MathText} text=${p.summary} /></div>
             <div class="rel_links">
                 <a href=${p.pdf}>pdf</a>
-                <a rel="nofollow" href=${'/?rank=pid&pid=' + p.id}>similar</a>
+                <a ...${costly('similar', p.id)}>similar</a>
             </div>
         </article>
     </div>

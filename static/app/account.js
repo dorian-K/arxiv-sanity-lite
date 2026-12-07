@@ -1,6 +1,6 @@
 // the pages about the user's account: log in and settings (profile), adding papers, and access
 // tokens for AI agents. their forms post to the server's endpoints and show the answer in place
-import { html, useState, me, refreshMe, unsynced, forgetDevice, api, useData, navigate, Err, useAction, LoadError } from 'app/lib';
+import { html, useState, me, refreshMe, unsynced, forgetDevice, api, useData, navigate, Err, useAction, LoadError, costly } from 'app/lib';
 import { about, setAboutDefault } from 'app/papers';
 
 const fmtDate = t => (t ? new Date(t * 1000).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : 'never');
@@ -288,7 +288,7 @@ export const ImportPage = () => {
             <h1>Results</h1>
             <table class="stattable import-results">
                 ${res.results.map((r, i) => html`<tr key=${i}>
-                    <td>${r.pid ? html`<a href=${'/?rank=pid&pid=' + r.pid}>${r.title || r.pid}</a>` : html`<code>${r.line}</code>`}</td>
+                    <td>${r.pid ? html`<a ...${costly('similar', r.pid)}>${r.title || r.pid}</a>` : html`<code>${r.line}</code>`}</td>
                     <td class=${r.pid ? 'muted' : 'form-error'}>
                         ${r.status}${r.pid && !r.indexed ? ', used for recommendations after the next update' : ''}</td>
                 </tr>`)}

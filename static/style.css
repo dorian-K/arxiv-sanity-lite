@@ -1020,3 +1020,10 @@ main:has(> .reader) { max-width: none; padding: 0 0 40px; }
 .history-entry.undone > div:not(.history-head) { opacity: .55; }
 .history-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .history-papers { margin: 4px 0 0; padding-left: 18px; }
+
+/* links whose address is set only when a person reaches for them (costly() in lib.js) */
+a[data-go] { cursor: pointer; }
+/* the cheap paper page for crawlers (/p/<id>): in the page, never seen or reached by tab */
+a.crawl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.paper-page .abstract { line-height: 1.5; }
+.paper-page form { display: inline; }

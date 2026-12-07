@@ -1127,8 +1127,8 @@ def test_a_fresh_model_ranks_with_the_scores_its_fit_made(client, corpus, monkey
     assert calls and [p['id'] for p in again] == [p['id'] for p in first]
 
 
-def test_visitors_get_similar_papers_by_embedding_without_training(client, corpus, monkeypatch):
-    """crawlers open "similar" for every paper: visitors get the nearest embeddings, logged-in users the trained model"""
+def test_visitor_nearest_gives_similar_papers_by_embedding_without_training(client, corpus, monkeypatch):
+    """with VISITOR_NEAREST=1, visitors get the nearest embeddings, logged-in users the trained model"""
     import numpy as np
 
     import serve
@@ -1138,6 +1138,7 @@ def test_visitors_get_similar_papers_by_embedding_without_training(client, corpu
     x = f['x'].toarray().astype(np.float32)
     f['x_emb'] = x / np.linalg.norm(x, axis=1, keepdims=True)  # stand-in embeddings: the tfidf rows
     monkeypatch.setattr(serve, 'get_features', lambda: f)
+    monkeypatch.setattr(serve, 'VISITOR_NEAREST', True)  # off by default
     fits = []
     real_fit = serve.fit
     monkeypatch.setattr(serve, 'fit', lambda *a, **k: fits.append(1) or real_fit(*a, **k))
@@ -1149,3 +1150,25 @@ def test_visitors_get_similar_papers_by_embedding_without_training(client, corpu
     login(client)
     client.get(f'/ui/list?rank=pid&pid={vision[1]}')
     assert fits  # a logged-in user's "similar" is still the trained model
+
+
+def test_crawlers_get_a_cheap_page_per_paper(client, corpus):
+    """/p/<id>: the paper as plain html, no session, cacheable; robots.txt lets crawlers in, the costly paths stay closed"""
+    import urllib.robotparser
+
+    from aslite import db
+
+    pids = sorted(corpus)
+    with db.get_refs_db() as rdb:
+        rdb.put_refs(pids[0], 'ok', [(1, pids[1], 'x', '', 'raw')])  # it cites pids[1]
+    r = client.get(f'/p/{pids[0]}')
+    body = r.get_data(as_text=True)
+    assert r.status_code == 200 and corpus[pids[0]]['title'] in body and corpus[pids[0]]['summary'] in body
+    assert 'Set-Cookie' not in r.headers and 'public' in r.headers['Cache-Control']
+    assert '<script' not in body and 'href="/?rank=pid' not in body  # "similar" is a form, which crawlers don't submit
+    assert f'href="/p/{pids[1]}"' in body  # on to the next cheap page
+    assert f'href="/p/{pids[0]}"' in client.get(f'/p/{pids[1]}').get_data(as_text=True)  # and back, as "cited by"
+    assert client.get('/p/2601.99999').status_code == 404
+    rp = urllib.robotparser.RobotFileParser()
+    rp.parse(client.get('/robots.txt').get_data(as_text=True).splitlines())
+    assert rp.can_fetch('bot', f'/p/{pids[0]}')

@@ -1,6 +1,6 @@
 // paper cards and what goes with them: votes, tags, notes, the AI summary tabs, the digest's
 // sections, the tag check and the model's words. used by the list, the digest and inspect
-import { html, useState, useEffect, useRef, useContext, createContext, store, api, load, tagRequest, me, navigate } from 'app/lib';
+import { html, useState, useEffect, useRef, useContext, createContext, store, api, load, tagRequest, me, navigate, costly } from 'app/lib';
 import { MathText } from 'app/math';
 import { markdown, plainText } from 'app/markdown';
 import { mark } from 'app/highlight';
@@ -452,9 +452,10 @@ export const Paper = ({ paper: p, quickTag, tagFit }) => {
         <div class="rel_links">
             <a href=${p.pdf}>pdf</a>
             ${p.source_url ? html`<a href=${p.source_url} title="the paper's page on its site (needs a network)">${p.source || 'arXiv'}</a>` : null}
-            <a class="rel_more" rel="nofollow" href=${'/?rank=pid&pid=' + p.id}>similar</a>
-            <a rel="nofollow" href=${'/graph?pid=' + p.id} title="what it cites and what cites it, as a graph to explore">graph</a>
-            ${p.cites ? html`<a class="rel_cites" rel="nofollow" href=${'/?rank=citing&pid=' + p.id}
+            <a class="rel_more" ...${costly('similar', p.id)}>similar</a>
+            <a class="crawl" href=${'/p/' + p.id} tabindex="-1" aria-hidden="true">${p.title}</a>
+            <a ...${costly('graph', p.id)} title="what it cites and what cites it, as a graph to explore">graph</a>
+            ${p.cites ? html`<a class="rel_cites" ...${costly('citing', p.id)}
                 title=${`cited by at least ${p.cites} ${p.cites === 1 ? 'paper' : 'papers'}: only those whose references this site has read, so a lower bound; click for the list`}>❝ ${p.cites}+</a>` : null}
             ${canEdit && !note && !editingNote ? html`<button class="linkbtn" title="a note for yourself on this paper (only you see it)"
                 onClick=${() => setEditingNote(true)}>+ note</button>` : null}
@@ -668,7 +669,7 @@ export const TagCheck = ({ tag }) => {
             <p>${m.length === 1 ? "This paper doesn't" : 'These ' + m.length + " papers don't"} fit with the rest
                 (outside the ${fmtPct(state.misfit_threshold)}):</p>
             <ul class="misfits">${m.map(x => html`<li key=${x.id}>
-                <a rel="nofollow" href=${'/?rank=pid&pid=' + x.id}><${MathText} text=${x.title} /></a>
+                <a ...${costly('similar', x.id)}><${MathText} text=${x.title} /></a>
                 <span class="muted"> · ${fmtPct(x.rank)}</span></li>`)}</ul>
             <p class="muted">
                 ${m.length >= 3

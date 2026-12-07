@@ -13,7 +13,7 @@
 // direction in which the embeddings of the paper's neighbourhood differ, so threads of related work
 // form bands. Faint "ghosts" are the papers closest in content to the selected one that no
 // citation links to it (/ui/graph/alike): related work it missed, or that missed it. A force layout in SVG, no library
-import { html, useState, useEffect, useRef, me, api, location, navigate, Err } from 'app/lib';
+import { html, useState, useEffect, useRef, me, api, location, navigate, Err, costly } from 'app/lib';
 import { MathText } from 'app/math';
 
 const YEAR_GAP = 120; // graph units between two years that have papers
@@ -640,8 +640,8 @@ const Selected = ({ n, res, m, queue, cited, out, busy, error, onExpand, onAnaly
             ${n.state === 'new' && res.enrich_on && m.logged_in ? html`<button type="button" class="btn btn-small btn-primary" disabled=${busy}
                 onClick=${() => onAnalyze(n.id)} title=${'the server reads its reference list from ' + n.source + ', about a minute'}>Read its references</button>` : null}
             ${n.state === 'new' && !m.logged_in ? html`<span class="muted small"><a href="/profile">Log in</a> to have its references read.</span>` : null}
-            ${!isCenter ? html`<a rel="nofollow" class="btn btn-small" href=${'/graph?pid=' + n.id} title="a new graph around this paper">Start from here</a>` : null}
-            ${n.here ? html`<a rel="nofollow" class="btn btn-small" href=${'/?rank=pid&pid=' + n.id} title="papers like it, by their text">Similar</a>` : null}
+            ${!isCenter ? html`<a class="btn btn-small" ...${costly('graph', n.id)} title="a new graph around this paper">Start from here</a>` : null}
+            ${n.here ? html`<a class="btn btn-small" ...${costly('similar', n.id)} title="papers like it, by their text">Similar</a>` : null}
             <a class="btn btn-small" href=${n.pdf}>pdf</a>
         </div>
     </div>`;

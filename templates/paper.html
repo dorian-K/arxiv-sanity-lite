@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{# a paper as a plain page, for crawlers (/p/<id>): the content of a card without anything costly
+   behind it. people reach the app's pages for it through forms, which crawlers don't submit #}
+{% block content %}
+<div class="page paper-page">
+    <article class="card">
+        <h1>{{ p.title }}</h1>
+        <p class="muted">{{ p.authors }} · {{ p.time }}{% if p.venue %} · {{ p.venue }}{% endif %}</p>
+        <p class="abstract">{{ p.summary }}</p>
+        <p>
+            {% if p.url %}<a href="{{ p.url }}" target="_blank" rel="noopener noreferrer">{{ p.source or 'arXiv' }}</a> · {% endif %}
+            <a href="{{ p.pdf }}" target="_blank" rel="noopener noreferrer">pdf</a> ·
+            <form action="/" method="get"><input type="hidden" name="rank" value="pid"><input type="hidden" name="pid" value="{{ p.id }}"><button class="btn btn-small" type="submit">Similar papers</button></form>
+            <form action="/graph" method="get"><input type="hidden" name="pid" value="{{ p.id }}"><button class="btn btn-small" type="submit">Citation graph</button></form>
+        </p>
+    </article>
+    {% for title, papers in lists if papers %}
+    <section class="card">
+        <h2>{{ title }}</h2>
+        <ul>{% for q in papers %}<li><a href="/p/{{ q.id }}">{{ q.title }}</a> <span class="muted">· {{ q.time }}</span></li>{% endfor %}</ul>
+    </section>
+    {% endfor %}
+</div>
+{% endblock %}

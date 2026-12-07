@@ -350,6 +350,20 @@ export function pageReady() {
     });
 }
 
+// links to the pages that cost the server real work (similar papers, the citation graph, the citing list)
+// carry no address until a person points at, touches or tabs to them: crawlers read hrefs out of the
+// rendered page, and a headless Chrome swarm opened ~80k "similar" pages a day. data-go holds the kind
+// and the id, not a url. the same papers are open to crawlers as cheap pages (/p/<id>, a hidden link on
+// every card), so they still find all the content without the costly paths
+const GO = { similar: id => '/?rank=pid&pid=' + id, graph: id => '/graph?pid=' + id, citing: id => '/?rank=citing&pid=' + id };
+const arm = e => {
+    const a = e.currentTarget;
+    if (a.hasAttribute('href')) return;
+    const go = a.dataset.go, cut = go.indexOf(' ');
+    a.setAttribute('href', GO[go.slice(0, cut)](go.slice(cut + 1)));
+};
+export const costly = (kind, id) => ({ 'data-go': kind + ' ' + id, role: 'link', tabIndex: 0, onPointerEnter: arm, onPointerDown: arm, onFocus: arm });
+
 const plainClick = e => !(e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey);
 
 document.addEventListener('click', e => {

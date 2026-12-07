@@ -80,7 +80,7 @@ app.config.update(
 # permanent, so Flask would send it anew (with a new timestamp) on every response, plus
 # Vary: Cookie: the browser's cached scripts then no longer matched the next request's cookie, and
 # every page load fetched all its modules again, one import level after the other
-COOKIELESS = ('static', 'thumb', 'service_worker', 'robots_txt')
+COOKIELESS = ('static', 'thumb', 'service_worker', 'robots_txt', 'paper_page')
 
 
 class _Sessions(SecureCookieSessionInterface):
@@ -976,8 +976,9 @@ def prefit(user, tags):
 # visitors' "similar papers" (crawlers are nearly all of them: ~80k a day from a headless Chrome swarm,
 # with one account on the site) are the papers nearest in embedding space: one product over the
 # embeddings (~0.04 s) instead of training a model (~0.25 s). logged-in users keep the trained model,
-# which eval.py rates better. VISITOR_NEAREST=0 gives visitors the model too
-VISITOR_NEAREST = os.environ.get('VISITOR_NEAREST', '1') != '0'
+# which eval.py rates better. off by default (user decision: crawlers are kept off the costly
+# paths instead, see costly() in static/app/lib.js); VISITOR_NEAREST=1 turns it on
+VISITOR_NEAREST = os.environ.get('VISITOR_NEAREST', '0') == '1'  # off: the user wants the same algorithm for everyone
 
 
 def nearest_model(features, pid):
@@ -1937,6 +1938,7 @@ STAT_LABELS = {
     'fit': 'Search: how well results fit your tags',
     'service_worker': 'Offline helper (sw.js)',
     'robots_txt': 'robots.txt',
+    'paper_page': 'Paper page for crawlers (/p/)',
     'busy': 'Turned away: busy, logged-in users first',
     'agent:search': 'Agent: search',
     'agent:rank_like': 'Agent: rank like these papers',
@@ -2589,12 +2591,58 @@ Allow: /about
 Allow: /privacy
 Allow: /imprint
 Allow: /llms.txt
+Allow: /p/
 Allow: /static/
 Allow: /ui/me$
 Allow: /ui/list$
 Allow: /ui/page/
 Disallow: /
 """
+
+
+PAPER_PAGE_LINKS = 50  # papers it cites / citing it, linked from a crawler's paper page
+
+
+@app.route('/p/<path:pid>')
+def paper_page(pid):
+    """
+    a paper as a plain page with no script, linked (hidden) from every card for crawlers: the same
+    text as the app's pages for a few milliseconds, where the costly paths (similar, graph, citing)
+    have no address in the app until a person reaches for them. no session (COOKIELESS), so a proxy may cache it
+    """
+    g.user, g.readonly, g.owner, g.viewing, g.not_shared = (
+        None,
+        False,
+        None,
+        False,
+        None,
+    )  # cookieless: base.html's header shows "log in"
+    found = get_papers().get_many([pid])
+    if pid not in found:
+        return error_page('Not found', 'There is no paper with this id here.', 404)
+    d = found[pid]
+    p = dict(
+        id=pid,
+        title=d['title'],
+        authors=', '.join(a['name'] for a in d['authors']),
+        time=d['_time_str'],
+        summary=d['summary'],
+        venue=d.get('venue', ''),
+        **sources.links(pid),
+    )
+    lists = []
+    try:  # its references and citing papers known here: more cheap pages to go on to
+        cited, citing, _ = neighbours(pid)
+        for title, ids in (('It cites', cited[:PAPER_PAGE_LINKS]), ('Cited by', citing[:PAPER_PAGE_LINKS])):
+            near = get_papers().get_many(ids)
+            lists.append(
+                (title, [dict(id=i, title=near[i]['title'], time=near[i]['_time_str']) for i in ids if i in near])
+            )
+    except Exception as e:
+        print("paper page refs of %s: %s" % (pid, e))
+    resp = app.response_class(render_template('paper.html', p=p, lists=lists, user=None))
+    resp.headers['Cache-Control'] = 'public, max-age=86400'
+    return resp
 
 
 @app.route('/robots.txt')

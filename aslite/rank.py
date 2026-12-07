@@ -317,11 +317,14 @@ SKETCH_STRIDE = 4  # estimated from every 4th paper's score
 
 # two-stage ranking: a model's score is mostly decided by its embedding part, so a rough pass over the
 # embeddings shrunk to COARSE_DIMS (PCA, stored by save_features) finds the COARSE_K papers worth
-# scoring exactly; the rest of the corpus is never read. on 657k papers that read 160 MB instead of
-# 1.1 GB (40 MB as int8), and the exact top 25 came out identical (in order) for every paper and tag tried, top 100
-# nearly always (97-100 of 100); a 32-dim index lost up to 12 of the top 100, so don't go below 64
-COARSE_DIMS = 64
-COARSE_K = 15000  # 20000 kept 98-100 of the top 100 on 16 training sets (657k papers), 15000 96-100, 10000 only 90
+# scoring exactly; the rest of the corpus is never read (63 MB as int8 instead of 1.1 GB on 657k papers).
+# Checked against scoring every paper on 200 random single papers and 60 real profiles (657k papers):
+# 96 dims and 12k kept the exact top 25 in order 259/260 times (the other: 24 of 25), top 100 93-100,
+# mean 99.9. 64 dims looked as good on 16 training sets but lost a niche paper's neighbours (an
+# astronomy paper: 45 of its top 100, 17 of its top 25): a topic with little variance in the corpus
+# lies mostly outside the first principal directions. 128 dims with 10k: min 94, ~1 ms slower
+COARSE_DIMS = 96
+COARSE_K = 12000
 COARSE_MIN = 100000  # fewer papers than this (a short time window) are scored exactly, all of them
 # the quantiles of the sketch come from every 128th paper, scored exactly (~0.7 points off at the median)
 SKETCH_SAMPLE = 128

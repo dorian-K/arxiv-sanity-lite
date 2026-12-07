@@ -168,22 +168,34 @@ def prefit_on(monkeypatch):
 
     monkeypatch.setattr(serve, 'PREFIT', True)
     monkeypatch.setattr(serve, 'PREFIT_DELAY', 0.2)
+    real = serve.prefit
+    running = []
+
+    def prefit(*a):  # the background thread calls it by name
+        running.append(1)
+        try:
+            return real(*a)
+        finally:
+            running.pop()
+
+    monkeypatch.setattr(serve, 'prefit', prefit)
+    monkeypatch.setattr(serve, '_prefit_running', running, raising=False)
 
 
 def wait_for_prefit(timeout=20):
-    """until no model is queued or training (and stays so for a moment)"""
+    """until no model is queued or training (and stays so for a moment: a job leaves the queue just before it starts)"""
     import serve
 
     quiet_since, end = None, time.time() + timeout
     while time.time() < end:
-        busy = bool(serve._prefit_pending or serve._models_inflight)
+        busy = bool(serve._prefit_pending or serve._models_inflight or serve._prefit_running)
         if busy:
             quiet_since = None
         elif quiet_since is None:
             quiet_since = time.time()
-        elif time.time() - quiet_since > 0.5:
+        elif time.time() - quiet_since > 0.1:
             return
-        time.sleep(0.02)
+        time.sleep(0.01)
     raise AssertionError('background training did not finish')
 
 
@@ -206,7 +218,7 @@ def test_a_vote_during_a_background_fit_gets_its_own(client, corpus, monkeypatch
 
     login(client)
     prefit_on(monkeypatch)
-    calls = counting_fit(monkeypatch, delay=0.6)
+    calls = counting_fit(monkeypatch, delay=0.1)
     vision = vision_papers(corpus)
     for p in vision[:3]:
         client.post(f'/add/{p}/cv')

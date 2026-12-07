@@ -210,6 +210,25 @@ def _fit_lda(features, feats, alpha, pos, neg, C, opts):
     return coef.astype(np.float32), 0.0
 
 
+def background(features, ok, size):
+    """
+    the random papers every logreg fit on these features compares against (n_random of them), drawn
+    once per features, i.e. per compute.py run, from the papers that can be scored (ok), sorted. it was
+    a fresh draw per training set: a fixed one lets the native solver lay its rows out once per process,
+    and changes the rankings no more than one draw differs from another (top 100: 97-99 the same on
+    657k papers). a new index version draws again, so new papers are in it the next day
+    """
+    cache = features.setdefault('_background', {})
+    key = (id(features['pids']), size, None if ok is None else int(ok.sum()))
+    if key not in cache:
+        pids = features['pids']
+        pool = np.arange(len(pids)) if ok is None else np.flatnonzero(ok)
+        seed = zlib.crc32(f"{len(pids)}|{pids[0]}|{pids[-1]}|{size}".encode())  # the same in every process
+        rows = np.random.default_rng(seed).choice(pool, size=min(size, len(pool)), replace=False)
+        cache[key] = np.sort(rows)
+    return cache[key]
+
+
 def _fit(features, feats, alpha, pos, neg, model, C, opts, seed):
     """fits one linear model, returns (coef vector as float32, intercept)"""
     n = len(features['pids'])
@@ -245,27 +264,25 @@ def _fit(features, feats, alpha, pos, neg, model, C, opts, seed):
         clf.fit(_rows(features, feats, alpha, rows), y, sample_weight=w)
 
     elif model == 'logreg':
-        rng = np.random.default_rng(seed)
         taken = np.zeros(n, dtype=bool)
         taken[pos] = True
         taken[neg] = True
-        others = np.flatnonzero(~taken if ok is None else ~taken & ok)
-        rand = rng.choice(others, size=min(opts['n_random'], len(others)), replace=False)
-
-        nP, nN, nR = len(pos), len(neg), len(rand)
+        bg = background(features, ok, opts['n_random'])
+        skip = taken[bg]  # a rated paper in the fixed sample counts as rated, not as a random one
+        nP, nN, nR = len(pos), len(neg), int((~skip).sum())
         S, V = opts['S'], opts['V']
         if nN == 0:
             V = 0.0  # nothing to put the downvote share on
         denom = V * nN + (1 - V) * nR
         wP, wN, wR = 1.0 / nP, S * V / denom, S * (1 - V) / denom
 
-        rows = np.concatenate([pos, neg, rand])
-        y = np.concatenate([np.ones(nP), np.zeros(nN), np.zeros(nR)])
-        w = np.concatenate([np.full(nP, wP), np.full(nN, wN), np.full(nR, wR)])
+        rows = np.concatenate([pos, neg])
+        y = np.concatenate([np.ones(nP), np.zeros(nN)])
+        w = np.concatenate([np.full(nP, wP), np.full(nN, wN)])
         # the loss sums the weighted rows, so with these weights the total loss mass is
         # S+1 regardless of how many papers someone rated, which keeps C comparable
         # across users (the same point the paper makes about its nT correction)
-        return solvers.logreg(features, feats, alpha, rows, y, w, C, seed)
+        return solvers.logreg(features, feats, alpha, rows, y, w, C, seed, background=(bg, skip, wR))
 
     else:
         raise ValueError(f"unknown model {model!r}, options: {MODELS}")

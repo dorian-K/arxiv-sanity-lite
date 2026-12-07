@@ -9,7 +9,7 @@ import os
 
 from aslite.native.build import lib_path
 
-API_VERSIONS = {'fastlr': 1, 'fastscore': 1}
+API_VERSIONS = {'fastlr': 2, 'fastscore': 1}
 _libs = {}
 
 

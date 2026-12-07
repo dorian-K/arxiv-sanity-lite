@@ -114,3 +114,36 @@ def test_native_rough_pass_picks_what_numpy_picks(with_index, built, monkeypatch
     rough = f['x_coarse'].astype(np.float32) @ (q * f['coarse_scale'])
     rough[~ok] = -np.inf
     assert set(np.argsort(-rough)[:25]) <= set(got['native']) and set(np.argsort(-rough)[:25]) <= set(got['numpy'])
+
+
+def test_a_prepared_background_trains_the_same_model(features, built, monkeypatch):
+    """the fixed random papers laid out once (native) give the model sklearn trains on the same rows"""
+    f = with_fake_embeddings(features)
+    rows, y, w = training_set(f)
+    pos = rows[y > 0]
+    bg = np.setdiff1d(np.arange(len(f['pids'])), pos[:2])[::3]  # two positives are in it: skipped there
+    skip = np.isin(bg, pos)
+    monkeypatch.setattr(solvers, 'TOL', 1e-8)
+    for feats in ('tfidf', 'concat'):
+        args = (f, feats, 0.7, pos, np.ones(len(pos)), np.full(len(pos), 1 / len(pos)), 1.0)
+        monkeypatch.setattr(solvers, 'SOLVER', 'sklearn')
+        w0, b0 = solvers.logreg(*args, background=(bg, skip, 0.05))
+        monkeypatch.setattr(solvers, 'SOLVER', 'native')
+        w1, b1 = solvers.logreg(*args, background=(bg, skip, 0.05))
+        w2, _ = solvers.logreg(*args, background=(bg, skip, 0.05))  # the prepared set reused
+        np.testing.assert_allclose(w1, w0, atol=2e-3 * np.abs(w0).max())
+        assert abs(b1 - b0) < 2e-3 * max(1.0, abs(b0)) and np.array_equal(w1, w2)
+    assert len(f['_lr_sets']) == 2  # one per feature set, made once
+
+
+def test_the_background_is_fixed_per_corpus(features):
+    f = with_fake_embeddings(features)
+    a = rank.background(f, None, 50)
+    assert np.array_equal(a, rank.background(f, None, 50)) and len(a) == 50 and np.all(np.diff(a) > 0)
+    again = dict(f, pids=list(f['pids']))  # the same corpus loaded again (another process): the same draw
+    assert np.array_equal(a, rank.background(again, None, 50))
+    grown = dict(f, pids=f['pids'] + ['2601.99999'])  # tomorrow's index: drawn again
+    assert not np.array_equal(a, rank.background(grown, None, 50))
+    ok = np.zeros(len(f['pids']), dtype=bool)
+    ok[::2] = True
+    assert ok[rank.background(f, ok, 30)].all()  # only papers that can be scored

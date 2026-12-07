@@ -34,14 +34,21 @@ def backend():
     return 'sklearn'
 
 
-def logreg(features, feats, alpha, rows, y, weight, C, seed=0):
+def logreg(features, feats, alpha, rows, y, weight, C, seed=0, background=None):
     """
     trains L2-regularized logistic regression on the corpus rows `rows` of the feature set `feats`
     (tfidf, emb, concat; the embedding block scaled by alpha), labels y (1 / 0), sample weights `weight`
-    (the loss of row i counts C * weight[i]); returns (coef as float32 over the feats' columns, intercept)
+    (the loss of row i counts C * weight[i]); returns (coef as float32 over the feats' columns, intercept).
+    background: (rows, skip, weight) more training rows, all labeled 0 with this one weight, except those
+    flagged in skip; a fixed array per features (rank.background), which the native backend lays out once
     """
     if backend() == 'native':
-        return _native(features, feats, alpha, rows, y, weight, C, seed)
+        return _native(features, feats, alpha, rows, y, weight, C, seed, background)
+    if background is not None:
+        bg, skip, bw = background
+        bg = bg[~skip]
+        rows, y = np.concatenate([rows, bg]), np.concatenate([y, np.zeros(len(bg))])
+        weight = np.concatenate([weight, np.full(len(bg), bw)])
     return _sklearn(features, feats, alpha, rows, y, weight, C)
 
 
@@ -61,22 +68,27 @@ def _arr(a, dtype):
     return np.ascontiguousarray(a, dtype=dtype)
 
 
-def _native(features, feats, alpha, rows, y, weight, C, seed):
+def _lib():
     import ctypes as c
 
     lib = native.load('fastlr')
     if not getattr(lib, '_typed', False):
         P = c.c_void_p
         lib.fastlr_train.argtypes = [P, P, P, c.c_int, c.c_int, P, c.c_int, c.c_float,
-                                     P, P, P, c.c_int, c.c_double, c.c_int, c.c_uint32, P, P]  # fmt: skip
+                                     P, P, P, c.c_int, P, P, c.c_double, c.c_double,
+                                     c.c_double, c.c_int, c.c_uint32, P, P]  # fmt: skip
         lib.fastlr_train.restype = c.c_int
+        lib.fastlr_set_new.argtypes = [P, P, P, c.c_int, c.c_int, P, c.c_int, c.c_float, P, c.c_int]
+        lib.fastlr_set_new.restype = P
+        lib.fastlr_set_free.argtypes = [P]
         lib._typed = True
-    keep = []  # every array handed over stays referenced until the call returns
-    ptr = lambda a: keep.append(a) or a.ctypes.data  # noqa: E731
+    return lib
 
-    nt = d = 0
+
+def _blocks(features, feats):
+    """(arrays to hand over, nt, d, ptr64) of the feature set: the corpus' own arrays where they fit"""
+    nt = d = ptr64 = 0
     data = indices = indptr = emb = None
-    ptr64 = 0
     if feats in ('tfidf', 'concat'):
         x = features['x']
         nt = x.shape[1]
@@ -89,16 +101,61 @@ def _native(features, feats, alpha, rows, y, weight, C, seed):
         d = emb.shape[1]
     if feats not in ('tfidf', 'emb', 'concat'):
         raise ValueError(feats)
+    return (data, indices, indptr, emb), nt, d, ptr64
 
+
+class _Set:
+    """a prepared background set in native memory, freed with this object (when its features go)"""
+
+    def __init__(self, lib, handle):
+        self.lib, self.handle = lib, handle
+
+    def __del__(self):
+        if self.handle:
+            self.lib.fastlr_set_free(self.handle)
+            self.handle = None
+
+
+def _prepared(features, feats, alpha, bg):
+    """the native set of background rows bg for these features and feats: made once, kept in the features dict"""
+    sets = features.setdefault('_lr_sets', {})
+    key = (feats, float(alpha), id(bg), len(bg))
+    if key not in sets:
+        lib = _lib()
+        (data, indices, indptr, emb), nt, d, ptr64 = _blocks(features, feats)
+        bg64 = _arr(bg, np.int64)
+        p = lambda a: None if a is None else a.ctypes.data  # noqa: E731
+        handle = lib.fastlr_set_new(
+            p(data), p(indices), p(indptr), ptr64, nt, p(emb), d, float(alpha), bg64.ctypes.data, len(bg64)
+        )
+        if not handle:
+            raise MemoryError('fastlr_set_new')
+        sets[key] = (_Set(lib, handle), bg)  # bg too: its id stays unique while the set lives
+    return sets[key][0].handle
+
+
+def _native(features, feats, alpha, rows, y, weight, C, seed, background):
+    lib = _lib()
+    keep = []  # every array handed over stays referenced until the call returns
+    ptr = lambda a: keep.append(a) or a.ctypes.data  # noqa: E731
+    alpha = float(alpha if feats == 'concat' else 1.0)  # alpha scales concat's block only
+    (data, indices, indptr, emb), nt, d, ptr64 = _blocks(features, feats)
     rows = _arr(rows, np.int64)
     yy = _arr(np.where(np.asarray(y) > 0, 1.0, -1.0), np.float64)
     cw = _arr(C * np.asarray(weight, dtype=np.float64), np.float64)
+    handle, skip, cw_bg = None, None, 0.0
+    if background is not None:
+        bg, skip_mask, bw = background
+        handle = _prepared(features, feats, alpha, bg)
+        skip = _arr(skip_mask, np.uint8)
+        cw_bg = C * float(bw)
     w = np.zeros(nt + d, dtype=np.float32)
     b = np.zeros(1, dtype=np.float64)
     passes = lib.fastlr_train(
         ptr(data) if nt else None, ptr(indices) if nt else None, ptr(indptr) if nt else None, ptr64, nt,
-        ptr(emb) if d else None, d, float(alpha if feats == 'concat' else 1.0),  # alpha scales concat's block only
+        ptr(emb) if d else None, d, alpha,
         ptr(rows), ptr(yy), ptr(cw), len(rows),
+        handle, ptr(skip) if skip is not None else None, -1.0, cw_bg,
         TOL, MAX_ITER, int(seed) & 0xFFFFFFFF or 1, ptr(w), ptr(b),
     )  # fmt: skip
     if passes < 0:

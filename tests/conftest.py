@@ -77,7 +77,7 @@ def no_network():
     """
     nothing here may reach a real site (one test read aclanthology.org's robots.txt for real). for the
     whole run, not per test: a background thread a test started (summaries) can outlive the test's
-    monkeypatches and once reached OpenRouter with the real summary.ask
+    monkeypatches and once reached OpenRouter with the real summary.ask, after the session had ended
     """
     import socket
 
@@ -90,7 +90,7 @@ def no_network():
 
     socket.create_connection = create_connection
     yield
-    socket.create_connection = real
+    # not put back: such a thread may still be running when the session ends (that is when it reached OpenRouter)
 
 
 @pytest.fixture(autouse=True)

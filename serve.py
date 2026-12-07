@@ -1039,6 +1039,19 @@ def row_published(features):
     return _rows_info(features)[3]
 
 
+_all_rows_cache = [None]
+
+
+def _all_rows(n):
+    """np.arange(n), made once per corpus size (read only)"""
+    a = _all_rows_cache[0]
+    if a is None or len(a) != n:
+        a = np.arange(n)
+        a.flags.writeable = False
+        _all_rows_cache[0] = a
+    return a
+
+
 COARSE_PER_RESULT = 10  # a two-stage ranking scores at least this many papers per result asked for (and COARSE_K)
 
 
@@ -1056,47 +1069,50 @@ def _model_ranking(m, opt_time_filter, skip_have, scope=None, limit=None, publis
         contiguous = len(rows) and rows[-1] - rows[0] + 1 == len(rows)
         sel = slice(int(rows[0]), int(rows[-1]) + 1) if contiguous else rows  # older features: any order
     else:
-        rows, sel = np.arange(n), None
+        rows, sel = _all_rows(n), None
     if not len(rows):
         return [], [], []
-    ok = np.ones(len(rows), dtype=bool)
+    # which of rows may be shown; for all papers (sel None) without fancy indexing over the whole corpus
+    take = (lambda a: np.asarray(a)) if sel is None else (lambda a: np.asarray(a)[rows])
+    scorable = usable(features, m['feats'])  # papers still waiting for an embedding: not yet
+    ok = np.ones(len(rows), dtype=bool) if scorable is None else take(scorable).astype(bool, copy=True)
     if skip_have:
         ptoi = features['ptoi']
         rated = np.array([ptoi[p] for p in _rated(scope) if p in ptoi], dtype=np.int64)
-        ok &= ~np.isin(rows, rated)
+        if sel is None:
+            ok[rated] = False
+        else:
+            ok &= ~np.isin(rows, rated)
     if published:
-        ok &= row_published(features)[rows]
-    scorable = usable(features, m['feats'])  # papers still waiting for an embedding: not yet
-    if scorable is not None:
-        ok &= scorable[rows]
+        ok &= take(row_published(features))
     fresh = g.get('fresh_scores')
     fresh = fresh if fresh and fresh[0] is m else None  # trained in this request: what its fit scored
     k = max(COARSE_K, COARSE_PER_RESULT * limit) if limit else None
+    cand = None  # positions (into rows) scored exactly, with their scores: the rest is never looked at
     if fresh and fresh[1] is not None and len(fresh[1]) == n:  # every paper
         s = fresh[1] if sel is None else fresh[1][sel]
     elif fresh and fresh[2] is not None and sel is None and len(fresh[2][0]) >= k:  # the shortlist of all papers
-        cand, exact = fresh[2]
-        s = np.full(len(rows), -np.inf)
-        s[cand] = exact
-        keep_ = np.zeros(len(rows), dtype=bool)
-        keep_[cand] = True
-        ok &= keep_
+        cand, sc = fresh[2]
     else:
         # a big window and a page of results: only the papers the rough pass picks are scored (rank.shortlist)
         cand = shortlist(features, m, sel, ok, k) if limit else None
         if cand is None:
             s = apply(features, m, sel)
         else:
-            s = np.full(len(rows), -np.inf)
-            s[cand] = scoring.exact(features, m, rows[cand])
-            ok = np.zeros(len(rows), dtype=bool)
-            ok[cand] = True
-    keep = np.flatnonzero(ok)
+            sc = scoring.exact(features, m, rows[cand])
+    if cand is not None:  # only the shortlist: no arrays the size of the corpus
+        good = ok[cand]
+        keep, sk = cand[good], np.asarray(sc)[good]
+    else:
+        keep = np.flatnonzero(ok)
+        sk = s[keep]
     if limit and limit < len(keep):  # the best few first, then sort only those
-        keep = np.sort(keep[np.argpartition(-s[keep], limit - 1)[:limit]])
-    order = keep[np.argsort(-s[keep], kind='stable')]
+        top = np.sort(np.argpartition(-sk, limit - 1)[:limit])
+        keep, sk = keep[top], sk[top]
+    order = np.argsort(-sk, kind='stable')
     pids = features['pids']
-    return [pids[r] for r in rows[order]], s[order].tolist(), (pct(m, s[order]) if 'top' in m else [])
+    best = sk[order]
+    return [pids[r] for r in rows[keep[order]]], best.tolist(), (pct(m, best) if 'top' in m else [])
 
 
 def saved_rank(tags: str = '', neg=False):

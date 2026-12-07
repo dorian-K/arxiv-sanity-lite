@@ -19,6 +19,14 @@
 #define API_VERSION 2
 int fastlr_version(void) { return API_VERSION; }
 
+/* the own rows (the liked papers, few, with most of the weight) are visited this many times per pass, at
+   random places in it: still coordinate descent on the same problem, but the variables that move most get
+   more steps. On 657k papers: ~20% less time to the same tolerance for a single paper (4; 2 and 8 gained
+   less). Only for a few own rows: with 30 (a tag) the fit stopped at a visibly different point (top 100: 90
+   the same) */
+#define OWN_VISITS 4
+#define OWN_VISITS_MAX_N 4
+
 static inline uint32_t xorshift(uint32_t *s) {
     *s ^= *s << 13;
     *s ^= *s >> 17;
@@ -139,7 +147,7 @@ int fastlr_train(const float *data, const int32_t *indices, const void *indptr, 
     const int32_t **Ir = malloc(sizeof(int32_t *) * (m + 1));
     int64_t *len = malloc(sizeof(int64_t) * (m + 1));
     double *xx = malloc(sizeof(double) * (m + 1));
-    int *ord = malloc(sizeof(int) * (m + 1));
+    int *ord = malloc(sizeof(int) * (m + 1 + (size_t)n * (OWN_VISITS - 1)));
     float *we = calloc((size_t)d + 1, sizeof(float));
     int ok = O && al && Y && CW && Vr && Er && Ir && len && xx && ord && we;
     int it = -1;
@@ -160,6 +168,7 @@ int fastlr_train(const float *data, const int32_t *indices, const void *indptr, 
             al[2 * i] = fmin(0.001 * CW[i], 1e-8);
             al[2 * i + 1] = CW[i] - al[2 * i];
             ord[cnt++] = i;
+            for (int v = 1; i < n && n <= OWN_VISITS_MAX_N && v < OWN_VISITS; v++) ord[cnt++] = i;
             float c = (float)(Y[i] * al[2 * i]);
             for (int64_t k = 0; k < len[i]; k++) wt[Ir[i][k]] += c * Vr[i][k];
             for (int j = 0; j < d; j++) we[j] += c * Er[i][j];

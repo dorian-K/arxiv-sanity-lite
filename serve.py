@@ -973,25 +973,6 @@ def prefit(user, tags):
     get_model(load_features(), user, tags, pos, neg)
 
 
-# visitors' "similar papers" (crawlers are nearly all of them: ~80k a day from a headless Chrome swarm,
-# with one account on the site) are the papers nearest in embedding space: one product over the
-# embeddings (~0.04 s) instead of training a model (~0.25 s). logged-in users keep the trained model,
-# which eval.py rates better. off by default (user decision: crawlers are kept off the costly
-# paths instead, see costly() in static/app/lib.js); VISITOR_NEAREST=1 turns it on
-VISITOR_NEAREST = os.environ.get('VISITOR_NEAREST', '0') == '1'  # off: the user wants the same algorithm for everyone
-
-
-def nearest_model(features, pid):
-    """a "model" whose score is the cosine of each paper's embedding with pid's (rows are L2-normalized); None without one"""
-    row = features['ptoi'].get(pid)
-    ok = usable(features, 'emb')
-    if row is None or features.get('x_emb') is None or (ok is not None and not ok[row]):
-        return None
-    coef = np.array(features['x_emb'][row], dtype=np.float32)
-    part = {'feats': 'emb', 'coef': coef, 'b': 0.0, 'w': 1.0, 'mu': 0.0, 'sd': 1.0}
-    return {'feats': 'emb', 'model': 'nearest', 'alpha': 1.0, 'parts': [part], 'words': []}
-
-
 def svm_rank(tags: str = '', pid: str = '', C=None, feats='auto', model='auto'):
     """
     (model, unindexed, n_pos): the model that ranks by these tags of the page's owner (or by
@@ -1002,10 +983,6 @@ def svm_rank(tags: str = '', pid: str = '', C=None, feats='auto', model='auto'):
     if not (tags or pid) or not features_exist():  # no features before compute.py's first run
         return None, 0, 0
     features = get_features()
-    if pid and not g.get('user') and VISITOR_NEAREST:
-        m = nearest_model(features, pid)
-        if m is not None:
-            return m, 0, 1
     if pid:
         pos, neg = {pid}, set()
     else:

@@ -1,10 +1,8 @@
 import os
-import subprocess
-import sys
+import time
 
 from aslite import db, digest
-
-REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+from conftest import run_script
 
 
 def vision(corpus):
@@ -72,14 +70,12 @@ def test_emails_and_unsubscribe(features, corpus, monkeypatch, tmp_path):
     db.request_email('alice', 'alice@example.org')
     db.confirm_email('alice', 'alice@example.org')  # double opt-in done
     out = tmp_path / 'digest.html'
-    r = subprocess.run(
-        [sys.executable, os.path.join(REPO, 'send_emails.py'), '--dry-run', '1', '--save', str(out)],
-        capture_output=True,
-        text=True,
-        env=dict(os.environ, PUBLIC_URL='https://sanity.example.org'),
+    monkeypatch.setattr(time, 'sleep', lambda s: None)  # its pause between mails
+    code, stdout = run_script(
+        'send_emails.py', '--dry-run', '1', '--save', str(out), env={'PUBLIC_URL': 'https://sanity.example.org'}
     )
-    assert r.returncode == 0, r.stderr
-    assert 'composed digest for alice' in r.stdout
+    assert code == 0, stdout
+    assert 'composed digest for alice' in stdout
     body = out.read_text()
     assert 'https://sanity.example.org/digest' in body and '/unsubscribe?token=' in body
     assert 'https://sanity.example.org/profile#digest-sizes' in body  # where to change the papers per tag
@@ -287,7 +283,6 @@ def test_export_and_delete_account(client, corpus):
 
 def test_legal_pages_and_no_third_parties(client):
     import glob
-    import os
 
     for name in ['privacy', 'imprint']:
         assert client.get('/' + name).status_code == 200 and client.get('/ui/page/' + name).status_code == 200

@@ -4,11 +4,13 @@ current directory, so tests build a small synthetic corpus in a temp dir and chd
 into it instead of touching the real data/.
 """
 
+import contextlib
 import importlib
+import io
 import os
 import random
+import runpy
 import shutil
-import subprocess
 import sys
 import time
 
@@ -79,6 +81,54 @@ def no_pause_between_requests(monkeypatch):
     monkeypatch.setattr(db, 'host_slot', lambda name, pause: real(name, 0))
 
 
+@pytest.fixture(autouse=True)
+def cheap_password_hashes(monkeypatch):
+    """scrypt (werkzeug's default) takes ~0.1 s per hash and login: one pbkdf2 round here, still a real salted hash"""
+    from werkzeug import security
+
+    real = security.generate_password_hash
+    monkeypatch.setattr(
+        security,
+        'generate_password_hash',
+        lambda password, method='pbkdf2:sha256:1', salt_length=16: real(password, method, salt_length),
+    )
+    serve = sys.modules.get('serve')
+    if serve is not None:  # imported before (its own copy of the name); a reload takes the one above
+        monkeypatch.setattr(serve, 'generate_password_hash', security.generate_password_hash)
+
+
+def run_script(name, *args, env=None):
+    """
+    run a script of the repo as `python <name> <args>` would, but in this process (the imports of
+    numpy/sklearn/... cost ~1 s per subprocess). Returns (exit code, stdout).
+    """
+    from aslite import db
+
+    out = io.StringIO()
+    code = 0
+    locks = []  # compute.py's heavy lock lasts until its process exits: here, until the script ends
+
+    def hold_heavy_lock():
+        locks.append(real_lock())
+        return locks[-1]
+
+    real_lock = db.hold_heavy_lock
+    with pytest.MonkeyPatch.context() as mp:
+        for k, v in (env or {}).items():
+            mp.setenv(k, v)
+        mp.setattr(sys, 'argv', [name, *args])
+        mp.setattr(db, 'hold_heavy_lock', hold_heavy_lock)
+        try:
+            with contextlib.redirect_stdout(out):
+                runpy.run_path(os.path.join(REPO, name), run_name='__main__')
+        except SystemExit as e:
+            code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+        finally:
+            for f in locks:
+                f.close()
+    return code, out.getvalue()
+
+
 @pytest.fixture(scope='session')
 def _computed(tmp_path_factory):
     """the corpus plus one compute.py run over it, made once; each test that wants features gets a copy"""
@@ -87,11 +137,8 @@ def _computed(tmp_path_factory):
     os.chdir(d)
     try:
         write_corpus()
-        subprocess.run(
-            [sys.executable, os.path.join(REPO, 'compute.py'), '--min_df', '1', '--max_df', '1.0'],
-            check=True,
-            capture_output=True,
-        )
+        code, out = run_script('compute.py', '--min_df', '1', '--max_df', '1.0')
+        assert code == 0, out
     finally:
         os.chdir(old)
     return d / 'data'

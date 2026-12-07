@@ -1,16 +1,11 @@
 """papers without an embedding yet (embed_daemon.py fills them in slowly): masked, never ranked"""
 
-import os
-import subprocess
-import sys
-
 import numpy as np
 import pytest
 
 from aslite import db, rank
+from conftest import run_script
 from test_rank import vision_pids, with_fake_embeddings
-
-REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def with_backlog(features, every=3):
@@ -62,25 +57,11 @@ def test_compute_uses_only_cached_embeddings_with_budget_0(corpus):
     rng = np.random.default_rng(0)
     with db.EmbeddingCache('api:fake') as c:  # a backend that can't run here: budget 0 never loads it
         c.put(pids[:40], rng.normal(size=(40, 8)).astype(np.float32))
-    r = subprocess.run(
-        [
-            sys.executable,
-            os.path.join(REPO, 'compute.py'),
-            '--min_df',
-            '1',
-            '--max_df',
-            '1.0',
-            '--embed_model',
-            'api:fake',
-            '--embed_budget',
-            '0',
-            '--emb_dims',
-            '4',
-        ],
-        capture_output=True,
-        text=True,
+    code, out = run_script(
+        'compute.py',
+        *('--min_df', '1', '--max_df', '1.0', '--embed_model', 'api:fake', '--embed_budget', '0', '--emb_dims', '4'),
     )
-    assert r.returncode == 0, r.stderr
+    assert code == 0, out
     f = db.load_features()
     mask = np.asarray(f['emb_mask'])
     assert mask.sum() == 40 and {f['pids'][i] for i in np.flatnonzero(mask)} == set(pids[:40])

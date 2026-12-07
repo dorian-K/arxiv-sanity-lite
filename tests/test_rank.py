@@ -86,15 +86,13 @@ def test_svm_with_sampled_negatives(features):
 def test_compute_reuses_the_rows_of_unchanged_papers(corpus, features):
     """a second run learns no new vocabulary and makes rows only for new or updated papers, the same ones a full run would"""
     import random
-    import subprocess
-    import sys
     import time
 
     import numpy as np
     from sklearn.feature_extraction.text import TfidfVectorizer
 
     from aslite.db import get_papers_db, load_features
-    from conftest import REPO, make_paper
+    from conftest import make_paper, run_script
 
     with get_papers_db() as pdb:
         new = make_paper(500, 'vision', random.Random(1))
@@ -102,14 +100,12 @@ def test_compute_reuses_the_rows_of_unchanged_papers(corpus, features):
         changed = dict(corpus[sorted(corpus)[3]], _version=9, summary='a new version about quantum chromodynamics')
         changed['_time'], changed['_idv'] = time.time() - 10, changed['_id'] + 'v9'
         pdb.upsert([new, changed])
-    run = lambda *a: (
-        subprocess.run(
-            [sys.executable, os.path.join(REPO, 'compute.py'), '--min_df', '1', '--max_df', '1.0', *a],
-            check=True,
-            capture_output=True,
-            text=True,
-        ).stdout
-    )
+
+    def run(*a):
+        code, out = run_script('compute.py', '--min_df', '1', '--max_df', '1.0', *a)
+        assert code == 0, out
+        return out
+
     out = run()
     assert 'tfidf rows of 2 papers' in out and 'learning' not in out
     f = load_features()

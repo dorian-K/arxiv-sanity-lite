@@ -122,6 +122,10 @@ void fastlr_set_free(void *set) { rowset_free(set); }
  * pass is below it (sklearn's tol). seed: the order rows are visited in each pass.
  * Writes nt + d weights to w and the intercept to b; returns the number of passes, or -1 out of memory.
  */
+/* an AVX2/FMA copy for CPUs that have it, picked when the library loads (the inlined dot products go with it) */
+#if defined(__x86_64__) && defined(__GNUC__)
+__attribute__((target_clones("arch=x86-64-v3", "default")))
+#endif
 int fastlr_train(const float *data, const int32_t *indices, const void *indptr, int ptr64, int nt,
                  const float *emb, int d, float alpha,
                  const int64_t *rows, const double *y, const double *cw, int n,

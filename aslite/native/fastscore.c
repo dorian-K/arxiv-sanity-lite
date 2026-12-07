@@ -92,6 +92,9 @@ int64_t fastscore_rough_top(const int8_t *index, int dims, int64_t lo, int64_t h
 
 /* exact scores of the given rows: the sparse block (csr; int32 or int64 indptr) . wt + alpha * emb row . we + b.
    The rows are scattered over a big array: each one's memory is asked for a few rows ahead. */
+#if defined(__x86_64__) && defined(__GNUC__)
+__attribute__((target_clones("arch=x86-64-v3", "default")))
+#endif
 void fastscore_rows(const float *data, const int32_t *indices, const void *indptr, int ptr64, int nt,
                     const float *emb, int d, float alpha, const float *wt, const float *we, double b,
                     const int64_t *rows, int64_t n, double *out) {

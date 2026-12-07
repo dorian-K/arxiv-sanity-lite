@@ -17,9 +17,10 @@ import numpy as np
 from aslite import native
 
 SOLVER = os.environ.get('RANK_SOLVER', 'auto')
-# stop tolerance (sklearn's tol): 20% fewer passes than sklearn's default 1e-4, and the rankings came out
-# identical to it (top 1000 of 16 training sets, 657k papers); 3e-2 began to swap neighbours in the top 25
-TOL = 3e-3
+# stop tolerance (sklearn's tol; its default is 1e-4). on 10 training sets of the 657k-paper corpus,
+# 2e-2 kept the top 25 identical and in order and 99-100 of the top 100 against 3e-3, with ~25% fewer
+# passes; 5e-2 began to reorder the top 25
+TOL = 2e-2
 MAX_ITER = 1000
 
 

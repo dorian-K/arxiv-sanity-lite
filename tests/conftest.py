@@ -169,13 +169,26 @@ def run_script(name, *args, env=None):
 
 
 @pytest.fixture(scope='session')
-def _computed(tmp_path_factory):
-    """the corpus plus one compute.py run over it, made once; each test that wants features gets a copy"""
-    d = tmp_path_factory.mktemp('computed')
+def _corpus(tmp_path_factory):
+    """the corpus written once (data/ and its papers); each test gets a copy of both"""
+    d = tmp_path_factory.mktemp('corpus')
     old = os.getcwd()
     os.chdir(d)
     try:
-        write_corpus()
+        papers = write_corpus()
+    finally:
+        os.chdir(old)
+    return d / 'data', papers
+
+
+@pytest.fixture(scope='session')
+def _computed(tmp_path_factory, _corpus):
+    """the corpus plus one compute.py run over it, made once; each test that wants features gets a copy"""
+    d = tmp_path_factory.mktemp('computed')
+    shutil.copytree(_corpus[0], d / 'data')
+    old = os.getcwd()
+    os.chdir(d)
+    try:
         code, out = run_script('compute.py', '--min_df', '1', '--max_df', '1.0')
         assert code == 0, out
     finally:
@@ -184,15 +197,18 @@ def _computed(tmp_path_factory):
 
 
 @pytest.fixture
-def corpus(tmp_path, monkeypatch):
+def corpus(tmp_path, monkeypatch, _corpus):
     """
     temp working dir with data/papers.sqlite holding 120 papers: every 6th is about vision, the
     rest about language. a minority topic, like a real tag, because every unlabeled paper is a
     training negative and with half the corpus on-topic a weakly regularized model just
-    learns to push the unlabeled on-topic papers down
+    learns to push the unlabeled on-topic papers down. A copy of the one written per run
+    (write_corpus: the same each time)
     """
     monkeypatch.chdir(tmp_path)
-    return write_corpus()
+    shutil.copytree(_corpus[0], tmp_path / 'data')
+    copy = lambda p: {**p, 'authors': [dict(a) for a in p['authors']], 'tags': [dict(t) for t in p['tags']]}  # noqa: E731
+    return {pid: copy(p) for pid, p in _corpus[1].items()}  # deepcopy took ~7 ms per test
 
 
 @pytest.fixture

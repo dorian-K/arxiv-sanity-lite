@@ -1147,3 +1147,38 @@ def test_crawlers_get_a_cheap_page_per_paper(client, corpus):
     rp = urllib.robotparser.RobotFileParser()
     rp.parse(client.get('/robots.txt').get_data(as_text=True).splitlines())
     assert rp.can_fetch('bot', f'/p/{pids[0]}')
+
+
+def test_pages_rank_with_the_rough_pass_like_without(client, corpus, monkeypatch):
+    """with the rough index the page scores only a shortlist (taken over from the fit): the same papers, same order"""
+    import numpy as np
+
+    import serve
+    from aslite import rank as R
+
+    with serve.app.test_request_context():
+        f = dict(serve.get_features())
+    x = f['x'].toarray().astype(np.float32)
+    f['x_emb'] = x / np.linalg.norm(x, axis=1, keepdims=True)  # stand-in embeddings: the tfidf rows
+    monkeypatch.setattr(serve, 'get_features', lambda: f)
+    monkeypatch.setattr(R, 'COARSE_MIN', 10)
+    monkeypatch.setattr(serve, 'COARSE_K', 60)  # shortlist half of the 120 papers
+    monkeypatch.setattr(serve, 'COARSE_PER_RESULT', 1)
+    monkeypatch.setattr(serve, 'RANK_CACHE_RESULTS', 5)  # a page asks for 26
+    monkeypatch.setattr(R, 'COARSE_K', 60)
+    calls = []
+    real = serve.shortlist
+    monkeypatch.setattr(serve, 'shortlist', lambda *a, **k: calls.append(real(*a, **k)) or calls[-1])
+    pid = sorted(corpus)[0]
+
+    def page(fresh_model=True):
+        serve._rank_cache.clear()
+        if fresh_model:
+            serve._models.clear()
+        return [p['id'] for p in client.get(f'/ui/list?rank=pid&pid={pid}').get_json()['papers']]
+
+    f['x_coarse'] = None
+    plain = page()
+    f['coarse_proj'], f['x_coarse'] = R.coarse_index(f['x_emb'])
+    assert page() == plain and calls == []  # trained now: the fit's shortlist is taken over
+    assert page(fresh_model=False) == plain and len(calls) == 1 and len(calls[0]) == 60  # a model from memory: its own

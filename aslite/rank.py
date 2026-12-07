@@ -265,8 +265,9 @@ def _fit(features, feats, alpha, pos, neg, model, C, opts, seed):
         # S+1 regardless of how many papers someone rated, which keeps C comparable
         # across users (the same point the paper makes about its nT correction)
         # the dual: the same (unique) optimum as the primal, so the same ranking, but with a few
-        # thousand papers against 20k features it gets there 3-5x faster (0.9 s -> 0.09 s on 657k papers)
-        clf = LogisticRegression(C=C, solver='liblinear', max_iter=1000, dual=True)
+        # thousand papers against 20k features it gets there 3-5x faster (0.9 s -> 0.09 s on 657k papers).
+        # the dual visits papers in random order: seeded, so the same training set gives the very same model
+        clf = LogisticRegression(C=C, solver='liblinear', max_iter=1000, dual=True, random_state=0)
         clf.fit(_rows(features, feats, alpha, rows), y, sample_weight=w)
 
     else:
@@ -288,6 +289,72 @@ SKETCH_QUANTILES = 1001  # and this many quantiles of all scores for the rest
 SKETCH_STRIDE = 4  # estimated from every 4th paper's score
 
 
+# two-stage ranking: a model's score is mostly decided by its embedding part, so a rough pass over the
+# embeddings shrunk to COARSE_DIMS (PCA, stored by save_features) finds the COARSE_K papers worth
+# scoring exactly; the rest of the corpus is never read. on 657k papers that read 160 MB instead of
+# 1.1 GB, and the exact top 25 came out identical (in order) for every paper and tag tried, top 100
+# nearly always (97-100 of 100); a 32-dim index lost up to 12 of the top 100, so don't go below 64
+COARSE_DIMS = 64
+COARSE_K = 20000
+COARSE_MIN = 100000  # fewer papers than this (a short time window) are scored exactly, all of them
+SKETCH_SAMPLE = (
+    64  # the quantiles of the sketch come from every 64th paper, scored exactly (~0.5 points off at the median)
+)
+
+
+def coarse_index(x_emb, mask=None, n_sample=50000):
+    """(projection, index): the top COARSE_DIMS principal directions of the embeddings and every paper's coordinates on them"""
+    e = np.asarray(x_emb)
+    pool = np.arange(len(e)) if mask is None else np.flatnonzero(np.asarray(mask, dtype=bool))
+    rows = np.sort(np.random.default_rng(0).choice(pool, size=min(len(pool), n_sample), replace=False))
+    sample = np.asarray(e[rows], dtype=np.float64)
+    vt = np.linalg.svd(sample - sample.mean(axis=0), full_matrices=False)[2]
+    proj = np.ascontiguousarray(vt[: min(COARSE_DIMS, len(vt))].T, dtype=np.float32)
+    out = np.empty((len(e), proj.shape[1]), dtype=np.float32)
+    for i in range(0, len(e), 65536):  # in chunks: no float64 copy of all embeddings
+        out[i : i + 65536] = np.asarray(e[i : i + 65536], dtype=np.float32) @ proj
+    return proj, out
+
+
+def coarse_query(features, m):
+    """the rough pass's weights for model m (scores = x_coarse @ them), None when it can't take one"""
+    if features.get('x_coarse') is None or len(m['parts']) != 1:
+        return None
+    p = m['parts'][0]
+    if p['feats'] == 'emb':
+        we = p['coef']
+    elif p['feats'] == 'concat':
+        we = p['coef'][features['x'].shape[1] :] * np.float32(m['alpha'])
+    else:
+        return None
+    return features['coarse_proj'].T @ np.asarray(we, dtype=np.float32)
+
+
+def shortlist(features, m, rows, ok, k=None):
+    """
+    positions (into rows: None/slice for all/a range, else an index array) of the papers worth scoring
+    exactly: the k best of the rough pass among those where ok. None if there is no rough pass for m
+    or too few papers for it to pay
+    """
+    k = k or COARSE_K
+    q = coarse_query(features, m)
+    cand = np.flatnonzero(ok)
+    if q is None or len(cand) < max(COARSE_MIN, 2 * k):
+        return None
+    rough = (_sel(features['x_coarse'], rows) @ q)[cand]
+    cand = cand[np.argpartition(-rough, k - 1)[:k]]
+    cand.sort()
+    return cand
+
+
+def _sketch(m, ranked, n):
+    """what pct() needs: the exact top scores, quantiles of all, and how many papers they are among"""
+    k = min(SKETCH_TOP, len(ranked))
+    top = ranked[np.argpartition(-ranked, k - 1)[:k]]
+    m['top'] = np.sort(top)[::-1].copy()  # best first
+    m['n'] = n
+
+
 def fingerprint(pos_pids, neg_pids=()):
     """names a training set, the same in every process (unlike hash()): the key of a cached model"""
     pos = sorted(set(pos_pids))
@@ -295,7 +362,7 @@ def fingerprint(pos_pids, neg_pids=()):
     return hashlib.sha1(('\n'.join(pos) + '\n--\n' + '\n'.join(neg)).encode()).hexdigest()
 
 
-def fit(features, pos_pids, neg_pids=(), feats='auto', model='auto', C=None, sketch=True, **kwargs):
+def fit(features, pos_pids, neg_pids=(), feats='auto', model='auto', C=None, sketch=True, scores=True, **kwargs):
     """
     Trains the model for these positives (and downvotes) and returns (m, scores): m is a
     plain dict that apply() scores any papers with, so it can be cached and stored, and
@@ -351,6 +418,21 @@ def fit(features, pos_pids, neg_pids=(), feats='auto', model='auto', C=None, ske
         n_vocab = features['x'].shape[1]
         words = _top_words(features, coef[:n_vocab]) if feats in ('tfidf', 'concat') else []
     m = {'feats': feats, 'model': model, 'alpha': opts['alpha'], 'parts': parts, 'words': words}
+    if sketch and not scores:
+        # scores=False: the caller only wants the model, so the sketch comes from the rough pass (the
+        # exact top among its shortlist) and a fixed sample of papers, instead of scoring every paper
+        ok = usable(features, feats)
+        n = len(features['pids'])
+        okm = np.ones(n, dtype=bool) if ok is None else ok
+        cand = shortlist(features, m, None, okm)
+        if cand is not None:
+            sample = np.flatnonzero(okm)[::SKETCH_SAMPLE]
+            exact = apply(features, m, cand)
+            _sketch(m, exact, int(okm.sum()))
+            m['quantiles'] = np.quantile(apply(features, m, sample), np.linspace(0, 1, SKETCH_QUANTILES))
+            # the shortlist's exact scores, for the ranking right after (serve.get_model takes it out of m)
+            m['_shortlist'] = (cand, exact)
+            return m, None
     s = apply(features, m)
     if sketch:
         ok = usable(features, feats)

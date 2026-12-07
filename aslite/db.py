@@ -1707,7 +1707,7 @@ class EmbeddingCache:
 # arrays are memory-mapped: all processes share them through the page cache, and a
 # process that is still using an old version keeps its mapping after it is deleted.
 
-_ARRAYS = ('x_data', 'x_indices', 'x_indptr', 'x_emb', 'emb_mask', 'x_time')
+_ARRAYS = ('x_data', 'x_indices', 'x_indptr', 'x_emb', 'emb_mask', 'x_time', 'x_coarse', 'coarse_proj')
 
 
 def features_exist(path=None):
@@ -1730,13 +1730,18 @@ def save_features(features):
         arrays['emb_mask'] = np.ascontiguousarray(features['emb_mask'], dtype=bool)
     if features.get('x_time') is not None:  # the time of the paper version each row was made from (compute.py)
         arrays['x_time'] = np.ascontiguousarray(features['x_time'], dtype=np.float64)
+    if features.get('x_emb') is not None:
+        # the embeddings shrunk to a few dimensions, for the rough first pass of a ranking (rank.coarse_index)
+        from aslite.rank import coarse_index
+
+        arrays['coarse_proj'], arrays['x_coarse'] = coarse_index(features['x_emb'], features.get('emb_mask'))
     for k, v in arrays.items():
         np.save(os.path.join(d, k + '.npy'), v)
     # (keys with _ are what load_features adds)
     meta = {
         k: v
         for k, v in features.items()
-        if k not in ('x', 'x_emb', 'emb_mask', 'x_time', 'ptoi') and not k.startswith('_')
+        if k not in ('x', 'x_emb', 'emb_mask', 'x_time', 'x_coarse', 'coarse_proj', 'ptoi') and not k.startswith('_')
     }
     meta['x_shape'] = x.shape
     with open(os.path.join(d, 'meta.p'), 'wb') as f:
@@ -1765,6 +1770,8 @@ def _load(d):
     features['x_emb'] = a.get('x_emb')
     features['emb_mask'] = a.get('emb_mask')  # None: every paper has an embedding
     features['x_time'] = a.get('x_time')  # None: made before rows were reused (compute.py)
+    features['x_coarse'] = a.get('x_coarse')  # None: made before the rough pass (rankings then score every paper)
+    features['coarse_proj'] = a.get('coarse_proj')
     return features
 
 

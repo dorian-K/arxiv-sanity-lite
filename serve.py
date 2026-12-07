@@ -43,6 +43,8 @@ from aslite import sources
 from aslite.sources import find_paper_id, is_paper_id, source_of
 from aslite.rank import (
     fit,
+    shortlist,
+    COARSE_K,
     usable,
     apply,
     pct,
@@ -887,9 +889,12 @@ def get_model(features, user, tags, pos, neg, feats='auto', model='auto', C=None
                 print("reading a cached model failed: %s" % (e,))
         if m is None:
             t0 = time.perf_counter()
-            m, scores = fit(features, pos, neg, feats, model, C)
+            m, scores = fit(features, pos, neg, feats, model, C, scores=False)  # None with the rough pass
+            short = m.pop('_shortlist', None) if m is not None else None
             if has_request_context():
-                g.fresh_scores = (m, scores)  # every paper's score, so _model_ranking needn't score them again
+                # what the fit scored already (every paper, or the rough pass's shortlist), so the ranking
+                # right after needn't score them again
+                g.fresh_scores = (m, scores, short)
             metrics.record('model training', time.perf_counter() - t0, who() if has_request_context() else 'user')
             if m is not None and stored:
                 try:
@@ -1033,6 +1038,9 @@ def row_published(features):
     return _rows_info(features)[3]
 
 
+COARSE_PER_RESULT = 10  # a two-stage ranking scores at least this many papers per result asked for (and COARSE_K)
+
+
 def _model_ranking(m, opt_time_filter, skip_have, scope=None, limit=None, published=False):
     """
     (pids, scores, pct) of the papers that pass the filters (see _filtered), best first, by
@@ -1050,11 +1058,6 @@ def _model_ranking(m, opt_time_filter, skip_have, scope=None, limit=None, publis
         rows, sel = np.arange(n), None
     if not len(rows):
         return [], [], []
-    fresh = g.get('fresh_scores')
-    if fresh and fresh[0] is m and len(fresh[1]) == n:  # trained in this request: fit scored every paper
-        s = fresh[1] if sel is None else fresh[1][sel]
-    else:
-        s = apply(features, m, sel)
     ok = np.ones(len(rows), dtype=bool)
     if skip_have:
         ptoi = features['ptoi']
@@ -1065,6 +1068,28 @@ def _model_ranking(m, opt_time_filter, skip_have, scope=None, limit=None, publis
     scorable = usable(features, m['feats'])  # papers still waiting for an embedding: not yet
     if scorable is not None:
         ok &= scorable[rows]
+    fresh = g.get('fresh_scores')
+    fresh = fresh if fresh and fresh[0] is m else None  # trained in this request: what its fit scored
+    k = max(COARSE_K, COARSE_PER_RESULT * limit) if limit else None
+    if fresh and fresh[1] is not None and len(fresh[1]) == n:  # every paper
+        s = fresh[1] if sel is None else fresh[1][sel]
+    elif fresh and fresh[2] is not None and sel is None and len(fresh[2][0]) >= k:  # the shortlist of all papers
+        cand, exact = fresh[2]
+        s = np.full(len(rows), -np.inf)
+        s[cand] = exact
+        keep_ = np.zeros(len(rows), dtype=bool)
+        keep_[cand] = True
+        ok &= keep_
+    else:
+        # a big window and a page of results: only the papers the rough pass picks are scored (rank.shortlist)
+        cand = shortlist(features, m, sel, ok, k) if limit else None
+        if cand is None:
+            s = apply(features, m, sel)
+        else:
+            s = np.full(len(rows), -np.inf)
+            s[cand] = apply(features, m, rows[cand])
+            ok = np.zeros(len(rows), dtype=bool)
+            ok[cand] = True
     keep = np.flatnonzero(ok)
     if limit and limit < len(keep):  # the best few first, then sort only those
         keep = np.sort(keep[np.argpartition(-s[keep], limit - 1)[:limit]])

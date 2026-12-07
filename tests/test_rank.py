@@ -125,3 +125,44 @@ def test_compute_reuses_the_rows_of_unchanged_papers(corpus, features):
     ]
     assert abs(v.transform(texts) - f['x']).max() == 0
     assert 'learning the tfidf vocabulary' in run('--refit')
+
+
+def test_two_stage_ranking_finds_the_same_top_papers(features, monkeypatch):
+    """the rough pass (embeddings shrunk by PCA) picks a shortlist; scored exactly, its top is the full ranking's top"""
+    from aslite import rank as R
+
+    f = with_fake_embeddings(features)
+    f['coarse_proj'], f['x_coarse'] = R.coarse_index(f['x_emb'])
+    monkeypatch.setattr(R, 'COARSE_MIN', 10)  # the test corpus is tiny: shortlist 60 of 120
+    monkeypatch.setattr(R, 'COARSE_K', 60)
+    monkeypatch.setattr(R, 'SKETCH_SAMPLE', 1)
+    pos = vision_pids(f)[:3]
+    full, s = R.fit(f, pos)
+    m, none = R.fit(f, pos, scores=False)
+    assert none is None
+    cand, exact = m.pop('_shortlist')
+    assert len(cand) == 60
+    np.testing.assert_allclose(exact, s[cand], rtol=1e-6)
+    top = cand[np.argsort(-exact)[:10]]
+    assert list(top) == list(np.argsort(-s)[:10])  # the same ten, in the same order
+    assert m['n'] == full['n'] and abs(R.pct(m, [s[top[0]]])[0] - R.pct(full, [s[top[0]]])[0]) < 1e-9
+    # without the index (features from before it), or tfidf only: no rough pass, every paper scored
+    assert R.fit(dict(f, x_coarse=None), pos, scores=False)[1] is not None
+    assert R.fit(f, pos, feats='tfidf', scores=False)[1] is not None
+
+
+def test_saved_features_carry_the_rough_index_and_old_ones_load_without(features, tmp_path):
+    from aslite import db
+    from aslite import rank as R
+
+    f = with_fake_embeddings(features)
+    db.save_features({k: v for k, v in f.items() if k != 'ptoi'})
+    again = db.load_features()
+    assert again['x_coarse'].shape == (len(f['pids']), min(R.COARSE_DIMS, 16))
+    np.testing.assert_allclose(again['x_coarse'], np.asarray(f['x_emb']) @ again['coarse_proj'], atol=1e-5)
+    cur = os.path.realpath(os.path.join('data', 'features', 'current'))
+    os.remove(os.path.join(cur, 'x_coarse.npy'))  # a features dir from before the index
+    os.remove(os.path.join(cur, 'coarse_proj.npy'))
+    db._features_cache.clear()
+    old = db.load_features()
+    assert old['x_coarse'] is None and old['x_emb'] is not None

@@ -321,11 +321,10 @@ SKETCH_STRIDE = 4  # estimated from every 4th paper's score
 # 1.1 GB (40 MB as int8), and the exact top 25 came out identical (in order) for every paper and tag tried, top 100
 # nearly always (97-100 of 100); a 32-dim index lost up to 12 of the top 100, so don't go below 64
 COARSE_DIMS = 64
-COARSE_K = 20000
+COARSE_K = 15000  # 20000 kept 98-100 of the top 100 on 16 training sets (657k papers), 15000 96-100, 10000 only 90
 COARSE_MIN = 100000  # fewer papers than this (a short time window) are scored exactly, all of them
-SKETCH_SAMPLE = (
-    64  # the quantiles of the sketch come from every 64th paper, scored exactly (~0.5 points off at the median)
-)
+# the quantiles of the sketch come from every 128th paper, scored exactly (~0.7 points off at the median)
+SKETCH_SAMPLE = 128
 
 
 def coarse_index(x_emb, mask=None, n_sample=50000):
@@ -393,6 +392,13 @@ def _scorable(features, feats):
             sample['x_emb'] = np.ascontiguousarray(features['x_emb'][rows], dtype=np.float32)
         cache[key] = (okm, int(okm.sum()), sample)
     return cache[key]
+
+
+def _quantiles(x):
+    """np.quantile(x, linspace(0, 1, SKETCH_QUANTILES)) (its linear method), from one sort: numpy's
+    partition with 1001 split points took 9 ms on 5k numbers"""
+    xs = np.sort(np.asarray(x, dtype=np.float64))
+    return np.interp(np.linspace(0, len(xs) - 1, SKETCH_QUANTILES), np.arange(len(xs)), xs)
 
 
 def _sketch(m, ranked, n):
@@ -474,7 +480,7 @@ def fit(features, pos_pids, neg_pids=(), feats='auto', model='auto', C=None, ske
         if cand is not None:
             exact = scoring.exact(features, m, cand)
             _sketch(m, exact, n_ok)
-            m['quantiles'] = np.quantile(scoring.exact(sample, m, None), np.linspace(0, 1, SKETCH_QUANTILES))
+            m['quantiles'] = _quantiles(scoring.exact(sample, m, None))
             # the shortlist's exact scores, for the ranking right after (serve.get_model takes it out of m)
             m['_shortlist'] = (cand, exact)
             return m, None
@@ -487,7 +493,7 @@ def fit(features, pos_pids, neg_pids=(), feats='auto', model='auto', C=None, ske
         m['top'] = np.sort(top)[::-1].copy()  # best first
         # ascending; from every SKETCH_STRIDE-th paper: the "top x%" beyond the exact top moves by
         # ~0.1 points, and the full partition took a sixth of a fit
-        m['quantiles'] = np.quantile(ranked[::SKETCH_STRIDE], np.linspace(0, 1, SKETCH_QUANTILES))
+        m['quantiles'] = _quantiles(ranked[::SKETCH_STRIDE])
         m['n'] = len(ranked)
     return m, s
 

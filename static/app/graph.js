@@ -24,7 +24,7 @@ const POLL = 6000; // ms between looks at papers waiting to be read
 const SECONDS_PER_PAPER = 60; // enrich_daemon.py: up to three requests to arxiv.org, 20 s apart
 
 // the graph's state outside Preact: positions change every frame
-class Graph {
+export class Graph {
     constructor(root) {
         this.root = root;
         this.nodes = new Map(); // id -> {id, title, ..., x, y, vx, vy, expanded, born}
@@ -79,6 +79,13 @@ class Graph {
         for (const y of this.years) this.yearC.set(y, this.yearC.get(y) - x / 2);
     }
 
+    // keeps a paper inside its year's band (bands are as wide as their year is crowded, see layoutYears)
+    inYear(n) {
+        if (!this.yearC || !this.yearC.has(n.year)) return;
+        const yx = this.yearC.get(n.year), half = Math.max(0, this.yearW.get(n.year) / 2 - 6);
+        n.x = Math.max(yx - half, Math.min(yx + half, n.x));
+    }
+
     // the middle of a year's band (a paper without a year goes in the middle of all)
     yearX(year) {
         return this.yearC && this.yearC.has(year) ? this.yearC.get(year) : 0;
@@ -125,6 +132,14 @@ class Graph {
                 const push = (min - d) / d / 2; // half each, mostly sideways in time, a bit in topic
                 a.x += dx * push; a.y += dy * push * 0.7;
                 b.x -= dx * push; b.y -= dy * push * 0.7;
+                // sideways only inside their years: whatever the band's edge takes back is made up in height
+                this.inYear(a); this.inYear(b);
+                const ex = a.x - b.x, ey = a.y - b.y, left = min - Math.hypot(ex, ey);
+                if (left > 0) {
+                    const sy = ey === 0 ? (Math.random() < 0.5 ? -1 : 1) : Math.sign(ey);
+                    const need = Math.sqrt(Math.max(0, min * min - ex * ex)) - Math.abs(ey); // the height that clears them
+                    a.y += (sy * need) / 2; b.y -= (sy * need) / 2;
+                }
             });
         }
     }
@@ -170,10 +185,11 @@ class Graph {
             if (n === dragging) { n.vx = 0; n.vy = 0; continue; }
             n.vx *= 0.6; n.vy *= 0.6;
             n.x += n.vx; n.y += n.vy;
-            const half = (this.yearW.get(n.year) || YEAR_GAP) / 2 + YEAR_GAP * 0.3; // but never far into the next year
-            n.x = Math.max(yx - half, Math.min(yx + half, n.x));
         }
         this.collide(ns, rs, cell);
+        // every paper inside its own year's band, after the collisions too (they used to push papers across
+        // it, and the band let them 0.3 years into the next: 2024 papers showed left of 2023 ones)
+        for (const n of ns) if (n !== dragging) this.inYear(n);
         this.alpha *= 0.985;
         this.version = (this.version || 0) + 1; // the papers moved: the citations' layer is out of date
         return true;
@@ -420,14 +436,15 @@ const drawGraph = (cv, g, v, L, page) => {
         const sx = n.x * k + v.x, sy = n.y * k + v.y;
         if (sx < -200 || sx > w + 200 || sy < -50 || sy > h + 50) continue;
         const text = L.label(n);
-        const bw = text.length * 6.6, by = sy - 18;
-        const box = [sx - bw / 2, by - 8, sx + bw / 2, by + 8];
+        ctx.font = (id === L.pid ? '700 ' : '500 ') + '12px ' + family;
+        const bw = ctx.measureText(text).width + 6; // measured: an estimate let labels overlap
+        const lx = Math.max(bw / 2 + 2, Math.min(w - bw / 2 - 2, sx)); // kept inside the canvas
+        const ty = sy - nodeR(n, L, grow) * k - 6;
+        const box = [lx - bw / 2, ty - 12, lx + bw / 2, ty + 3];
         const free = !boxes.some(b => b[0] < box[2] && box[0] < b[2] && b[1] < box[3] && box[1] < b[3]);
         if (!(free || id === L.hover || id === L.selected)) continue;
         done.add(id); boxes.push(box);
-        ctx.font = (id === L.pid ? '700 ' : '500 ') + '12px ' + family;
-        const ty = sy - nodeR(n, L, grow) * k - 6;
-        ctx.strokeText(text, sx, ty); ctx.fillText(text, sx, ty);
+        ctx.strokeText(text, lx, ty); ctx.fillText(text, lx, ty);
         if (done.size > 40) break;
     }
 
@@ -550,7 +567,9 @@ export const GraphPage = () => {
         if (!cv || !g) return;
         const [x0, y0, x1, y1] = g.bounds();
         const w = cv.clientWidth, h = cv.clientHeight;
-        const k = Math.min(1.6, 0.92 * Math.min(w / (x1 - x0 + 180), (h - 40) / (y1 - y0 + 90)));
+        // a margin in screen pixels, for the dots' size and their labels (in graph units it shrank to
+        // nothing when zoomed out, and the big dots at the edges were cut off)
+        const k = Math.min(1.6, (w - 160) / Math.max(x1 - x0, 1), (h - 24 - 110) / Math.max(y1 - y0, 1));
         view.current = { k, x: w / 2 - ((x0 + x1) / 2) * k, y: 20 + (h - 20) / 2 - ((y0 + y1) / 2) * k };
     };
     // a new size (window, side panel): fitted again if it was, painted at the new resolution

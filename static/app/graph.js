@@ -18,6 +18,7 @@ import { MathText } from 'app/math';
 
 const YEAR_GAP = 120; // graph units between two years that have papers
 const TOPIC_GAP = 150; // graph units per standard deviation on the topic axis
+const REACH = 200; // graph units: papers further apart don't push each other
 const POLL = 6000; // ms between looks at papers waiting to be read
 const SECONDS_PER_PAPER = 60; // enrich_daemon.py: up to three requests to arxiv.org, 20 s apart
 
@@ -42,6 +43,7 @@ class Graph {
         }
         const now = performance.now();
         for (const [a, b] of res.edges) if (!this.edges.has(a + '>' + b)) this.edges.set(a + '>' + b, [a, b, now]);
+        this.edgesAt = now;
         const self = this.nodes.get(res.pid);
         self.expanded = true;
         self.ghost = false;
@@ -106,25 +108,23 @@ class Graph {
     }
 
     // one step of the layout: each paper is pulled to its year, papers push each other apart
-    // vertically, and citations pull related papers to similar heights
+    // vertically, and citations pull related papers to similar heights.
+    // both the push and the collisions reach only a short way, so they are worked out between papers in
+    // neighbouring cells of a grid (near-linear, where all pairs took a second a frame on 3000 papers)
     // push apart any two papers whose dots overlap, whatever the forces say: no paper may hide another
-    collide(ns, cited) {
-        const rs = ns.map(n => (n.ghost ? 7 : radius(n.id, cited, n.id === this.root)) + 5); // once, not per pair
+    collide(ns, rs, cell) {
         for (let pass = 0; pass < 2; pass++) {
-            for (let i = 0; i < ns.length; i++) {
-                const a = ns[i], ra = rs[i];
-                for (let j = i + 1; j < ns.length; j++) {
-                    const b = ns[j], min = ra + rs[j];
-                    let dx = a.x - b.x, dy = a.y - b.y;
-                    if (Math.abs(dx) > min || Math.abs(dy) > min) continue;
-                    let d = Math.hypot(dx, dy);
-                    if (d >= min) continue;
-                    if (d < 0.01) { dx = Math.random() - 0.5; dy = Math.random() - 0.5; d = Math.hypot(dx, dy); }
-                    const push = (min - d) / d / 2; // half each, mostly sideways in time, a bit in topic
-                    a.x += dx * push; a.y += dy * push * 0.7;
-                    b.x -= dx * push; b.y -= dy * push * 0.7;
-                }
-            }
+            nearPairs(ns, cell, (a, b, i, j) => {
+                const min = rs[i] + rs[j];
+                let dx = a.x - b.x, dy = a.y - b.y;
+                if (Math.abs(dx) > min || Math.abs(dy) > min) return;
+                let d = Math.hypot(dx, dy);
+                if (d >= min) return;
+                if (d < 0.01) { dx = Math.random() - 0.5; dy = Math.random() - 0.5; d = Math.hypot(dx, dy); }
+                const push = (min - d) / d / 2; // half each, mostly sideways in time, a bit in topic
+                a.x += dx * push; a.y += dy * push * 0.7;
+                b.x -= dx * push; b.y -= dy * push * 0.7;
+            });
         }
     }
 
@@ -132,23 +132,22 @@ class Graph {
         if (this.alpha < 0.005) return false;
         const ns = [...this.nodes.values()];
         const k = this.alpha;
-        for (let i = 0; i < ns.length; i++) {
-            const a = ns[i];
-            for (let j = i + 1; j < ns.length; j++) {
-                const b = ns[j];
-                let dx = a.x - b.x;
-                if (Math.abs(dx) > 1.5 * YEAR_GAP) continue;
-                if (Math.abs(dx) < 0.5) dx = Math.random() - 0.5;
-                let dy = a.y - b.y;
-                if (Math.abs(dy) < 0.5) dy = Math.random() - 0.5;
-                const d2 = dx * dx + dy * dy;
-                if (d2 > 40000) continue;
-                const f = (700 * k) / Math.max(d2, 30);
-                // twice as hard sideways: a crowded year spreads out along time rather than into a tall column
-                a.vx += 2 * dx * f; a.vy += dy * f;
-                b.vx -= 2 * dx * f; b.vy -= dy * f;
-            }
-        }
+        const rs = ns.map(n => (n.ghost ? 7 : radius(n.id, cited, n.id === this.root)) + 5); // once, not per pair
+        // a cell is as wide as the furthest either force reaches (the push: 1.5 years sideways, 200 units)
+        const cell = Math.max(REACH, 2 * Math.max(0, ...rs));
+        nearPairs(ns, cell, (a, b) => {
+            let dx = a.x - b.x;
+            if (Math.abs(dx) > 1.5 * YEAR_GAP) return;
+            if (Math.abs(dx) < 0.5) dx = Math.random() - 0.5;
+            let dy = a.y - b.y;
+            if (Math.abs(dy) < 0.5) dy = Math.random() - 0.5;
+            const d2 = dx * dx + dy * dy;
+            if (d2 > REACH * REACH) return;
+            const f = (700 * k) / Math.max(d2, 30);
+            // twice as hard sideways: a crowded year spreads out along time rather than into a tall column
+            a.vx += 2 * dx * f; a.vy += dy * f;
+            b.vx -= 2 * dx * f; b.vy -= dy * f;
+        });
         for (const [ia, ib] of this.edges.values()) {
             const a = this.nodes.get(ia), b = this.nodes.get(ib);
             const dy = b.y - a.y;
@@ -165,8 +164,9 @@ class Graph {
             const half = (this.yearW.get(n.year) || YEAR_GAP) / 2 + YEAR_GAP * 0.3; // but never far into the next year
             n.x = Math.max(yx - half, Math.min(yx + half, n.x));
         }
-        this.collide(ns, cited);
+        this.collide(ns, rs, cell);
         this.alpha *= 0.985;
+        this.version = (this.version || 0) + 1; // the papers moved: the citations' layer is out of date
         return true;
     }
 
@@ -179,6 +179,28 @@ class Graph {
     }
 }
 
+// calls f(a, b, i, j) once for every two papers in the same or neighbouring cells of a grid of this size:
+// every pair closer than a cell in both directions, and few others
+const nearPairs = (ns, cell, f) => {
+    const cells = new Map();
+    for (let i = 0; i < ns.length; i++) {
+        const cx = Math.floor(ns[i].x / cell), cy = Math.floor(ns[i].y / cell), key = cx * 1048576 + cy;
+        let c = cells.get(key);
+        if (!c) cells.set(key, (c = { cx, cy, list: [] }));
+        c.list.push(i);
+    }
+    for (const c of cells.values()) {
+        const l = c.list;
+        for (let p = 0; p < l.length; p++) for (let q = p + 1; q < l.length; q++) f(ns[l[p]], ns[l[q]], l[p], l[q]);
+        // the neighbours on one side only, so each pair comes once
+        for (const [ox, oy] of [[1, -1], [1, 0], [1, 1], [0, 1]]) {
+            const o = cells.get((c.cx + ox) * 1048576 + c.cy + oy);
+            if (!o) continue;
+            for (const i of l) for (const j of o.list) f(ns[i], ns[j], i, j);
+        }
+    }
+};
+
 // everything a paper builds on (following its references) or that builds on it, as far as known
 const reach = (start, next) => {
     const seen = new Set([start]), todo = [start];
@@ -188,24 +210,6 @@ const reach = (start, next) => {
 
 const FRESH = 900; // ms a new paper or citation is drawn in (an animation)
 const radius = (id, cited, center) => (center ? 13 : 6 + 3.2 * Math.sqrt(cited.get(id) || 0));
-// the citations as a few paths, one per look (side, dim or lit): a path per citation made the browser
-// restyle and repaint a thousand elements every frame. new ones are drawn in, each on its own until then
-const edgePaths = (g, now, classOf) => {
-    const groups = new Map(), out = [];
-    for (const [key, [ia, ib, born]] of g.edges) {
-        const a = g.nodes.get(ia), b = g.nodes.get(ib);
-        if (!a || !b) continue;
-        const mx = (a.x + b.x) / 2;
-        const d = `M${a.x.toFixed(1)},${a.y.toFixed(1)}C${mx.toFixed(1)},${a.y.toFixed(1)} ${mx.toFixed(1)},${b.y.toFixed(1)} ${b.x.toFixed(1)},${b.y.toFixed(1)}`;
-        const cls = classOf(ia, ib);
-        if (now - born < FRESH) { out.push([key, cls + ' fresh', d]); continue; }
-        if (!groups.has(cls)) groups.set(cls, []);
-        groups.get(cls).push(d);
-    }
-    for (const [cls, ds] of groups) out.push([cls, cls, ds.join('')]);
-    return out;
-};
-
 // the years on the ruler, in screen x, leaving out those that would overlap the one before
 const rulerYears = (g, v) => {
     const out = [];
@@ -215,6 +219,216 @@ const rulerYears = (g, v) => {
     }
     return out;
 };
+// -----------------------------------------------------------------------------
+// drawing: a canvas, painted outside Preact (an SVG element per paper and citation made the browser
+// restyle and repaint thousands of elements a frame; 3000 papers ran at one frame a second).
+// L is what the page's last render decided: which papers are lit, labeled first, selected, ...
+
+const easeOutBack = t => 1 + 2.7 * Math.pow(t - 1, 3) + 1.7 * Math.pow(t - 1, 2); // a sprout that overshoots a little
+const nodeR = (n, L, grow) => (n.ghost ? 7 : radius(n.id, L.cited, n.id === L.pid)) * grow;
+
+// the paper under a point of the graph (papers above ghosts, the last drawn first)
+const hitNode = (g, L, x, y, k) => {
+    if (!g || !L) return null;
+    const grow = k < 1 ? Math.pow(1 / k, 0.65) : 1;
+    let best = null, bestD = Infinity;
+    for (const n of g.nodes.values()) {
+        const r = nodeR(n, L, grow) + 3 / k, dx = n.x - x, dy = n.y - y, d = dx * dx + dy * dy;
+        if (d > r * r) continue;
+        const score = d + (n.ghost ? 1e9 : 0);
+        if (score < bestD) { best = n; bestD = score; }
+    }
+    return best;
+};
+
+const curve = (ctx, a, b) => { const mx = (a.x + b.x) / 2; ctx.moveTo(a.x, a.y); ctx.bezierCurveTo(mx, a.y, mx, b.y, b.x, b.y); };
+// a citation's side (its color) and state: plain, dim, or on the traced lineage
+const edgeState = (L, ia, ib) => [
+    L.side(ia === L.pid ? ib : ia),
+    L.focus
+        ? (L.lit(ia) && L.lit(ib) && ((L.up.has(ia) && L.up.has(ib)) || (L.down.has(ia) && L.down.has(ib))) ? 'on' : 'dim')
+        : (L.lit(ia) && L.lit(ib) ? 'plain' : 'dim'),
+];
+const edgeLook = (ctx, C, sd, st, fade) => {
+    ctx.strokeStyle = sd === 'past' ? C.past : sd === 'future' ? C.future : C.other;
+    ctx.globalAlpha = (st === 'on' ? 0.9 : st === 'dim' ? 0.06 : 0.28) * fade;
+    ctx.lineWidth = st === 'on' ? 2 : 1.1;
+};
+
+// the citations at this view onto their own canvas (those still drawing in are left to the main one)
+const edgeLayer = (lc, cw, ch, dpr, g, v, L, C, now) => {
+    if (lc.width !== cw || lc.height !== ch) { lc.width = cw; lc.height = ch; }
+    const ctx = lc.getContext('2d'), k = v.k;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, cw, ch);
+    ctx.setTransform(dpr * k, 0, 0, dpr * k, dpr * v.x, dpr * v.y);
+    const x0 = -v.x / k, x1 = (cw / dpr - v.x) / k, y0 = -v.y / k, y1 = (ch / dpr - v.y) / k;
+    const groups = new Map();
+    for (const [ia, ib, born] of g.edges.values()) {
+        const a = g.nodes.get(ia), b = g.nodes.get(ib);
+        if (!a || !b || now - born < FRESH) continue;
+        if (Math.max(a.x, b.x) < x0 || Math.min(a.x, b.x) > x1 || Math.max(a.y, b.y) < y0 || Math.min(a.y, b.y) > y1) continue;
+        const [sd, st] = edgeState(L, ia, ib), key = st + sd;
+        if (!groups.has(key)) groups.set(key, { sd, st, list: [] });
+        groups.get(key).list.push(a, b);
+    }
+    for (const st of ['dim', 'plain', 'on']) {
+        for (const gr of groups.values()) {
+            if (gr.st !== st) continue;
+            edgeLook(ctx, C, gr.sd, st, 1);
+            ctx.beginPath();
+            for (let i = 0; i < gr.list.length; i += 2) curve(ctx, gr.list[i], gr.list[i + 1]);
+            ctx.stroke();
+        }
+    }
+};
+
+// paints the graph; true while something animates (a paper sprouting, a citation drawing in, one being read)
+const drawGraph = (cv, g, v, L, page) => {
+    const dpr = window.devicePixelRatio || 1;
+    const w = cv.clientWidth, h = cv.clientHeight;
+    if (!w || !h) return false;
+    if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+        cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+    }
+    const ctx = cv.getContext('2d');
+    const css = getComputedStyle(page);
+    const col = name => css.getPropertyValue(name).trim();
+    const C = {
+        past: col('--g-past'), future: col('--g-future'), other: col('--g-other'), saved: col('--g-saved'), ghost: col('--g-ghost'),
+        accent: col('--accent'), surface: col('--surface'), text: col('--text'), muted: col('--muted'), link: col('--link'),
+    };
+    const sideColor = sd => (sd === 'past' ? C.past : sd === 'future' ? C.future : sd === 'center' ? C.accent : C.other);
+    const now = performance.now(), k = v.k;
+    const grow = k < 1 ? Math.pow(1 / k, 0.65) : 1; // papers keep a readable size when zoomed out to fit a wide graph
+    let animating = false;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    ctx.setTransform(dpr * k, 0, 0, dpr * k, dpr * v.x, dpr * v.y); // graph units from here on
+    const x0 = -v.x / k, x1 = (w - v.x) / k, y0 = -v.y / k, y1 = (h - v.y) / k; // what is on screen
+    const off = (ax, ay, bx, by, pad) => Math.max(ax, bx) < x0 - pad || Math.min(ax, bx) > x1 + pad || Math.max(ay, by) < y0 - pad || Math.min(ay, by) > y1 + pad;
+
+    // the years' bands
+    ctx.fillStyle = C.text; ctx.globalAlpha = 0.025;
+    g.years.forEach((y, i) => { if (i % 2) ctx.fillRect(g.yearX(y) - g.yearW.get(y) / 2, y0, g.yearW.get(y), y1 - y0); });
+
+    // citations: one path per look, dimmed ones below, the traced lineage on top. they cost the most to
+    // paint (thousands of curves), so they live on a layer of their own that is painted again only when
+    // something changed, and at most every few frames on big graphs (then shifted and scaled meanwhile:
+    // panning and zooming move a picture, and the papers on top are always exact); see edgeLayer
+    const E = cv._edges || (cv._edges = { canvas: document.createElement('canvas'), key: null, at: -1e9, cost: 0, view: null });
+    const key = [cv.width, cv.height, v.x, v.y, k, g.version, L.version, g.edges.size, now - (g.edgesAt || 0) < FRESH].join('|');
+    let stale = E.key !== key;
+    const t0 = performance.now();
+    const fresh = stale && (E.cost < 6 || t0 - E.at >= 3 * E.cost || E.key === null);
+    if (fresh) {
+        edgeLayer(E.canvas, cv.width, cv.height, dpr, g, v, L, C, now);
+        E.at = t0; E.key = key; E.view = { ...v };
+        stale = false;
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1;
+    const sc = k / E.view.k;
+    ctx.drawImage(E.canvas, (v.x - E.view.x * sc) * dpr, (v.y - E.view.y * sc) * dpr, E.canvas.width * sc, E.canvas.height * sc);
+    // what the layer cost, its painting included (the browser paints it only when it is drawn here)
+    if (fresh) E.cost = performance.now() - t0;
+    ctx.setTransform(dpr * k, 0, 0, dpr * k, dpr * v.x, dpr * v.y);
+    if (stale) animating = true; // painted again until the layer has caught up
+    for (const [ia, ib, born] of g.edges.values()) { // new ones fade in, painted every frame meanwhile
+        if (now - born >= FRESH) continue;
+        const a = g.nodes.get(ia), b = g.nodes.get(ib);
+        if (!a || !b) continue;
+        animating = true;
+        edgeLook(ctx, C, ...edgeState(L, ia, ib), (now - born) / FRESH);
+        ctx.beginPath(); curve(ctx, a, b); ctx.stroke();
+    }
+
+    // threads from the selected paper to the ones alike to it
+    const subj = g.nodes.get(L.subject);
+    if (subj) {
+        ctx.strokeStyle = C.ghost; ctx.lineWidth = 1.2 / k; ctx.setLineDash([2 / k, 4 / k]);
+        for (const n of L.alike) {
+            ctx.globalAlpha = L.lit(n.id) ? 0.55 : 0.12;
+            ctx.beginPath(); ctx.moveTo(subj.x, subj.y); ctx.lineTo(n.x, n.y); ctx.stroke();
+        }
+        ctx.setLineDash([]);
+    }
+
+    // papers, batched by look; ghosts first, below the real ones
+    const batches = new Map(), rings = [];
+    for (const pass of [true, false]) {
+        for (const n of g.nodes.values()) {
+            if (!!n.ghost !== pass) continue;
+            let r = nodeR(n, L, grow);
+            if (off(n.x, n.y, n.x, n.y, r + 10)) continue;
+            if (now - n.born < 600) { r *= Math.max(0, easeOutBack((now - n.born) / 600)); animating = true; }
+            const alpha = L.lit(n.id) ? 1 : 0.18;
+            const sd = n.ghost ? 'ghost' : L.side(n.id);
+            let fill, fa = 1, stroke = C.surface, lw = 2, dash = n.ghost || !n.here;
+            if (n.ghost) { fill = C.ghost; fa = 0.22; stroke = C.ghost; }
+            else if (n.state === 'new' || n.state === 'queued' || n.state === 'failed') {
+                fill = C.surface; lw = 2.2; stroke = n.state === 'failed' ? C.other : sideColor(sd);
+            } else { fill = sideColor(sd); if (sd === 'center') lw = 3; }
+            if (n.id === L.selected) { stroke = C.text; lw = 3; }
+            const glow = sd === 'center' && n.state !== 'new';
+            const key = [pass, fill, fa, stroke, lw, dash, alpha, glow].join('|');
+            if (!batches.has(key)) batches.set(key, { fill, fa, stroke, lw, dash, alpha, glow, list: [] });
+            batches.get(key).list.push([n, r]);
+            if (n.saved && n.saved.length) rings.push([n, r + 5, C.saved, 2.5, alpha, null]);
+            if (n.state === 'queued') { rings.push([n, r + 4, C.link, 2.5, alpha, 'scan']); animating = true; }
+        }
+        for (const b of batches.values()) {
+            ctx.beginPath();
+            for (const [n, r] of b.list) { ctx.moveTo(n.x + r, n.y); ctx.arc(n.x, n.y, r, 0, 2 * Math.PI); }
+            if (b.glow) { ctx.shadowColor = C.accent; ctx.shadowBlur = 6 * dpr; }
+            ctx.globalAlpha = b.alpha * b.fa; ctx.fillStyle = b.fill; ctx.fill();
+            ctx.shadowBlur = 0;
+            ctx.globalAlpha = b.alpha; ctx.strokeStyle = b.stroke; ctx.lineWidth = b.lw;
+            ctx.setLineDash(b.dash ? [3, 2] : []); ctx.stroke();
+        }
+        ctx.setLineDash([]);
+        batches.clear();
+        // halos of saved papers, and a light running around the ones being read
+        for (const [n, r, color, lw, alpha, scan] of rings) {
+            ctx.globalAlpha = alpha; ctx.strokeStyle = color; ctx.lineWidth = lw;
+            if (scan) { const c = 2 * Math.PI * r; ctx.setLineDash([c / 4, (3 * c) / 4]); ctx.lineDashOffset = -c * ((now / 1400) % 1); }
+            ctx.beginPath(); ctx.arc(n.x, n.y, r, 0, 2 * Math.PI); ctx.stroke();
+            ctx.setLineDash([]); ctx.lineDashOffset = 0;
+        }
+        rings.length = 0;
+    }
+
+    // labels, in screen pixels: the paper itself, the hovered and selected ones, a lens's picks, the most
+    // cited, then (zoomed in) any; one that would cover a label already placed is left out
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.globalAlpha = 1;
+    const family = css.fontFamily;
+    const want = k > 1.2 ? [...L.want, ...g.nodes.keys()] : L.want;
+    const boxes = [], done = new Set();
+    ctx.textAlign = 'center'; ctx.lineJoin = 'round'; ctx.lineWidth = 4; ctx.strokeStyle = C.surface; ctx.fillStyle = C.text;
+    for (const id of want) {
+        const n = id && g.nodes.get(id);
+        if (!n || done.has(id) || !L.lit(id)) continue; // faded papers keep quiet
+        const sx = n.x * k + v.x, sy = n.y * k + v.y;
+        if (sx < -200 || sx > w + 200 || sy < -50 || sy > h + 50) continue;
+        const text = L.label(n);
+        const bw = text.length * 6.6, by = sy - 18;
+        const box = [sx - bw / 2, by - 8, sx + bw / 2, by + 8];
+        const free = !boxes.some(b => b[0] < box[2] && box[0] < b[2] && b[1] < box[3] && box[1] < b[3]);
+        if (!(free || id === L.hover || id === L.selected)) continue;
+        done.add(id); boxes.push(box);
+        ctx.font = (id === L.pid ? '700 ' : '500 ') + '12px ' + family;
+        const ty = sy - nodeR(n, L, grow) * k - 6;
+        ctx.strokeText(text, sx, ty); ctx.fillText(text, sx, ty);
+        if (done.size > 40) break;
+    }
+
+    // the ruler of years
+    ctx.globalAlpha = 0.85; ctx.fillStyle = C.surface; ctx.fillRect(0, 0, w, 24);
+    ctx.globalAlpha = 1; ctx.fillStyle = C.muted; ctx.font = '11px ' + family;
+    for (const [y, x] of rulerYears(g, v)) ctx.fillText(String(y), x, 16);
+    return animating;
+};
+
 const LENSES = {
     first: ['Read first', 'What this paper builds on, most cited around here first: the foundations to know before reading it.'],
     next: ['Came after', 'Papers citing it, newest first, then newer papers alike in content that don\'t cite it (a recent paper has barely been cited yet).'],
@@ -290,7 +504,9 @@ export const GraphPage = () => {
     const pid = url.searchParams.get('pid') || '';
     const m = me.use();
     const gRef = useRef(null);
-    const svgRef = useRef(null);
+    const pageRef = useRef(null);
+    const cvRef = useRef(null); // the canvas the graph is painted on
+    const look = useRef(null); // what the last render decided (lit, labeled, selected, ...), for painting
     const [, setFrame] = useState(0);
     const [res, setRes] = useState(null); // the first answer: the center, the queue, whether reading is on
     const [error, setError] = useState('');
@@ -305,25 +521,37 @@ export const GraphPage = () => {
     const drag = useRef(null);
     const pointers = useRef(new Map());
     const fitted = useRef(false); // fit the view to the graph until the user moves it
-    // at most one render per frame: wheel and pointer events come faster than that, and every render
-    // draws the whole graph
-    const pendingDraw = useRef(false);
-    const redraw = () => {
-        if (pendingDraw.current) return;
-        pendingDraw.current = true;
-        requestAnimationFrame(() => { pendingDraw.current = false; setFrame(f => f + 1); });
+    // a render of the page (side panel, what is lit) when what is shown changes; moving papers, panning
+    // and zooming only paint the canvas again, at most once a frame
+    const redraw = () => setFrame(f => f + 1);
+    const pendingPaint = useRef(false);
+    const paint = () => {
+        const cv = cvRef.current, g = gRef.current;
+        if (cv && g && look.current && drawGraph(cv, g, view.current, look.current, pageRef.current)) paintSoon();
     };
+    const paintSoon = () => {
+        if (pendingPaint.current) return;
+        pendingPaint.current = true;
+        requestAnimationFrame(() => { pendingPaint.current = false; paint(); });
+    };
+    useEffect(() => paintSoon()); // after every render
 
-    const fit = now => {
-        const svg = svgRef.current, g = gRef.current;
-        if (!svg || !g) return;
+    const fit = () => {
+        const cv = cvRef.current, g = gRef.current;
+        if (!cv || !g) return;
         const [x0, y0, x1, y1] = g.bounds();
-        const w = svg.clientWidth, h = svg.clientHeight;
+        const w = cv.clientWidth, h = cv.clientHeight;
         const k = Math.min(1.6, 0.92 * Math.min(w / (x1 - x0 + 180), (h - 40) / (y1 - y0 + 90)));
         view.current = { k, x: w / 2 - ((x0 + x1) / 2) * k, y: 20 + (h - 20) / 2 - ((y0 + y1) / 2) * k };
-        if (now === true) setFrame(f => f + 1);
-        else redraw();
     };
+    // a new size (window, side panel): fitted again if it was, painted at the new resolution
+    useEffect(() => {
+        const cv = cvRef.current;
+        if (!cv || typeof ResizeObserver === 'undefined') return undefined;
+        const ro = new ResizeObserver(() => { if (fitted.current) fit(); paintSoon(); });
+        ro.observe(cv);
+        return () => ro.disconnect();
+    }, [res !== null]);
 
     // the layout runs while it moves, and stops when it has settled
     const running = useRef(false);
@@ -334,8 +562,8 @@ export const GraphPage = () => {
             const g = gRef.current;
             if (!g) { running.current = false; return; }
             const moved = g.tick(drag.current && drag.current.node, g.stats().cited);
-            if (fitted.current) fit(true);
-            else setFrame(f => f + 1); // in a frame already
+            if (fitted.current) fit();
+            paint(); // in a frame already
             if (moved || drag.current) requestAnimationFrame(step);
             else running.current = false;
         };
@@ -440,7 +668,7 @@ export const GraphPage = () => {
 
     // pointer handling: drag a paper, drag the background to pan, wheel or pinch to zoom
     const toGraph = e => {
-        const r = svgRef.current.getBoundingClientRect(), v = view.current;
+        const r = cvRef.current.getBoundingClientRect(), v = view.current;
         return [(e.clientX - r.left - v.x) / v.k, (e.clientY - r.top - v.y) / v.k];
     };
     const zoomAt = (cx, cy, factor) => {
@@ -448,16 +676,16 @@ export const GraphPage = () => {
         const k = Math.min(6, Math.max(0.1, v.k * factor));
         view.current = { k, x: cx - ((cx - v.x) * k) / v.k, y: cy - ((cy - v.y) * k) / v.k };
         fitted.current = false;
-        redraw();
+        paintSoon();
     };
     // the wheel and pinches zoom the graph wherever they happen over it (its buttons, legend and tooltip
     // too), never the page: a trackpad pinch is a wheel event with ctrlKey in Chrome and Firefox, and
     // gesture events in Safari
-    const canvasRef = useRef(null);
+    const boxRef = useRef(null);
     useEffect(() => {
-        const box = canvasRef.current, svg = svgRef.current;
-        if (!box || !svg) return undefined;
-        const at = e => { const r = svg.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+        const box = boxRef.current, cv = cvRef.current;
+        if (!box || !cv) return undefined;
+        const at = e => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
         const wheel = e => {
             e.preventDefault();
             const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1; // lines, pages
@@ -478,23 +706,29 @@ export const GraphPage = () => {
         };
     }, [res !== null]);
 
-    const down = (e, node) => {
-        e.stopPropagation();
-        try { svgRef.current.setPointerCapture(e.pointerId); } catch (err) { /* a pointer that is gone already */ }
+    const hitAt = e => { const [x, y] = toGraph(e); return hitNode(gRef.current, look.current, x, y, view.current.k); };
+    const down = e => {
+        const node = pointers.current.size ? null : hitAt(e);
+        try { cvRef.current.setPointerCapture(e.pointerId); } catch (err) { /* a pointer that is gone already */ }
         pointers.current.set(e.pointerId, [e.clientX, e.clientY]);
         if (pointers.current.size === 2) { drag.current = { pinch: true }; return; }
         drag.current = { node, x: e.clientX, y: e.clientY, moved: false, vx: view.current.x, vy: view.current.y };
     };
     const move = e => {
         const d = drag.current;
-        if (!d) return;
+        if (!d) { // hovering: which paper is under the pointer
+            const n = e.pointerType === 'mouse' ? hitAt(e) : null;
+            cvRef.current.style.cursor = n ? 'pointer' : '';
+            setHover(n ? n.id : null);
+            return;
+        }
         const before = pointers.current.get(e.pointerId);
         pointers.current.set(e.pointerId, [e.clientX, e.clientY]);
         if (d.pinch && pointers.current.size === 2 && before) {
             const [a, b] = [...pointers.current.values()];
             const other = [...pointers.current.entries()].find(([id]) => id !== e.pointerId)[1];
             const dist = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]);
-            const r = svgRef.current.getBoundingClientRect();
+            const r = cvRef.current.getBoundingClientRect();
             zoomAt((a[0] + b[0]) / 2 - r.left, (a[1] + b[1]) / 2 - r.top, dist([e.clientX, e.clientY], other) / (dist(before, other) || 1));
             return;
         }
@@ -508,7 +742,7 @@ export const GraphPage = () => {
             run();
         } else {
             view.current = { ...view.current, x: d.vx + e.clientX - d.x, y: d.vy + e.clientY - d.y };
-            redraw();
+            paintSoon();
         }
     };
     const up = e => {
@@ -547,30 +781,22 @@ export const GraphPage = () => {
     const down_ = focus && g ? g.reach(focus, 'inn') : null;
     const lit = id => (focus ? up_.has(id) || down_.has(id) : id === pid || id === subject || rank.has(id));
     const top = nodes.filter(n => (cited.get(n.id) || 0) >= 2 && n.id !== pid).sort((a, b) => cited.get(b.id) - cited.get(a.id));
-    // labels: the paper itself, the hovered and selected ones, then the most cited, then (zoomed in)
-    // any; one is left out where it would cover a label already placed, so they never pile up
-    const want = [pid, hover, selected, ...picks.map(p => p.n.id), ...top.map(n => n.id), ...(v.k > 1.2 ? nodes.map(n => n.id) : [])];
-    const labeled = new Set(), boxes = [];
-    for (const id of want) {
-        const n = id && g && g.nodes.get(id);
-        if (!n || labeled.has(id) || !lit(id)) continue; // faded papers keep quiet
-        const w = (Math.min(n.title.length || 10, id === pid ? 60 : 38) + (rank.has(id) ? 3 : 0)) * 6.6, sx = n.x * v.k + v.x, sy = n.y * v.k + v.y - 18;
-        const box = [sx - w / 2, sy - 8, sx + w / 2, sy + 8];
-        const free = !boxes.some(b => b[0] < box[2] && box[0] < b[2] && b[1] < box[3] && box[1] < b[3]);
-        if (free || id === hover || id === selected) { labeled.add(id); boxes.push(box); }
-        if (labeled.size > 40) break;
-    }
+    // labels: the paper itself, the hovered and selected ones, the lens's picks, then the most cited
+    // (drawGraph places them, and any other when zoomed in)
+    const want = [pid, hover, selected, ...picks.map(p => p.n.id), ...top.map(n => n.id)];
     const sel = g && selected && g.nodes.get(selected);
     const hov = g && hover && g.nodes.get(hover);
     const queue = (res && res.queue) || [];
     const reading = nodes.filter(n => n.state === 'queued').length;
-    const now = performance.now();
-    // papers keep a readable size when the view is zoomed out to fit a wide graph
-    const grow = v.k < 1 ? Math.pow(1 / v.k, 0.65) : 1;
-    const h = svgRef.current ? svgRef.current.clientHeight : 600;
+    const h = cvRef.current ? cvRef.current.clientHeight : 600;
+    look.current = g ? {
+        version: (look.current ? look.current.version : 0) + 1, // the citations' layer is painted again on a new one
+        pid, side, lit, focus, up: up_, down: down_, selected, hover, subject, alike, cited, want,
+        label: n => (rank.has(n.id) ? rank.get(n.id) + ' · ' : '') + short(n.title || n.id, n.id === pid ? 60 : 38),
+    } : null;
 
     return html`
-    <div class="graph-page">
+    <div class="graph-page" ref=${pageRef}>
         <section class="graph-head">
             <div class="graph-head-row"><div class="graph-kicker">Citation graph</div><${OpenPaper} /></div>
             <h1>${center ? html`<a href=${center.url}><${MathText} text=${center.title || pid} /></a>` : pid}</h1>
@@ -580,51 +806,13 @@ export const GraphPage = () => {
                 ? ', or to have the server read its references if nobody has yet (about a minute)' : ''}.</p>
         </section>
         <div class="graph-wrap">
-            <div class="graph-canvas" ref=${canvasRef}>
+            <div class="graph-canvas" ref=${boxRef}>
                 ${!res ? html`<div class="graph-loading muted">Gathering citations…</div>` : null}
-                <svg ref=${svgRef} class="graph-svg" onPointerMove=${move} onPointerUp=${up} onPointerCancel=${up}
-                     onPointerDown=${e => down(e, null)} role="img" aria-label="citation graph">
-                    <g transform=${`translate(${v.x},${v.y}) scale(${v.k})`}>
-                        ${g ? g.years.map((y, i) => html`<rect key=${'b' + y} class=${'graph-band' + (i % 2 ? ' odd' : '')}
-                            x=${g.yearX(y) - g.yearW.get(y) / 2} y="-20000" width=${g.yearW.get(y)} height="40000" />`) : null}
-                        ${g ? edgePaths(g, now, (ia, ib) => {
-                            const onPath = focus && lit(ia) && lit(ib) && (up_.has(ia) && up_.has(ib) || down_.has(ia) && down_.has(ib));
-                            return 'graph-edge ' + side(ia === pid ? ib : ia) + (focus ? (onPath ? ' on' : ' dim') : lit(ia) && lit(ib) ? '' : ' dim');
-                        }).map(([key, cls, d]) => html`<path key=${key} class=${cls} d=${d} pathLength="1" />`) : null}
-                        ${g ? alike.map(n => {
-                            const a = g.nodes.get(subject);
-                            return a ? html`<line key=${'~' + n.id} class=${'graph-thread' + (lit(n.id) ? '' : ' dim')}
-                                x1=${a.x} y1=${a.y} x2=${n.x} y2=${n.y} />` : null;
-                        }) : null}
-                        ${ghostList.map(n => html`<g key=${n.id} class=${'graph-node graph-ghost' + (lit(n.id) ? '' : ' dim') + (n.id === selected ? ' selected' : '')}
-                                transform=${`translate(${n.x},${n.y})`} onPointerDown=${e => down(e, n)}
-                                onPointerEnter=${() => setHover(n.id)} onPointerLeave=${() => setHover(x => (x === n.id ? null : x))}>
-                            <circle class="graph-dot" r=${7 * grow} />
-                            ${labeled.has(n.id) ? html`<text class="graph-label" y=${-7 * grow - 6 / v.k}
-                                style=${{ fontSize: 12 / v.k + 'px' }}>${rank.has(n.id) ? rank.get(n.id) + ' · ' : ''}${short(n.title || n.id)}</text>` : null}
-                        </g>`)}
-                        ${nodes.map(n => {
-                            const r = radius(n.id, cited, n.id === pid) * grow;
-                            const cls = 'graph-node ' + side(n.id) + ' ' + n.state + (n.saved.length ? ' saved' : '') + (n.here ? '' : ' away')
-                                + (n.id === selected ? ' selected' : '') + (lit(n.id) ? '' : ' dim') + (now - n.born < FRESH ? ' fresh' : '');
-                            return html`<g key=${n.id} class=${cls} transform=${`translate(${n.x},${n.y})`}
-                                    onPointerDown=${e => down(e, n)} onPointerEnter=${() => setHover(n.id)}
-                                    onPointerLeave=${() => setHover(x => (x === n.id ? null : x))}>
-                                ${n.saved.length ? html`<circle class="graph-halo" r=${r + 5} />` : null}
-                                <circle class="graph-dot" r=${r} />
-                                ${n.state === 'queued' ? html`<circle class="graph-scan" r=${r + 4} pathLength="1" />` : null}
-                                ${labeled.has(n.id) ? html`<text class="graph-label" y=${-r - 6 / v.k} style=${{ fontSize: 12 / v.k + 'px' }}>
-                                    ${rank.has(n.id) ? rank.get(n.id) + ' · ' : ''}${short(n.title || n.id, n.id === pid ? 60 : 38)}</text>` : null}
-                            </g>`;
-                        })}
-                    </g>
-                    ${g ? html`<g class="graph-years">
-                        <rect x="0" y="0" width="100%" height="24" class="graph-ruler" />
-                        ${rulerYears(g, v).map(([y, x]) => html`<text key=${y} x=${x} y="16">${y}</text>`)}
-                    </g>` : null}
-                </svg>
+                <canvas ref=${cvRef} class="graph-cv" onPointerDown=${down} onPointerMove=${move} onPointerUp=${up} onPointerCancel=${up}
+                    onPointerLeave=${() => { if (!drag.current) setHover(null); }}
+                    role="img" aria-label=${'citation graph: ' + nodes.length + ' papers, ' + (g ? g.edges.size : 0) + ' citations; the lists beside it name them'} />
                 ${hov && !drag.current ? html`<div class="graph-tip" style=${{
-                    left: Math.min(hov.x * v.k + v.x + 14, (svgRef.current ? svgRef.current.clientWidth : 600) - 260) + 'px',
+                    left: Math.min(hov.x * v.k + v.x + 14, (cvRef.current ? cvRef.current.clientWidth : 600) - 260) + 'px',
                     top: Math.min(hov.y * v.k + v.y + 14, h - 90) + 'px' }}>
                     <b><${MathText} text=${hov.title || hov.id} /></b>
                     <div class="muted">${hov.year}${hov.authors ? ' · ' + hov.authors : ''} · ${STATE_TEXT[hov.state]}</div>
@@ -633,10 +821,10 @@ export const GraphPage = () => {
                 </div>` : null}
                 <div class="graph-zoom">
                     <button type="button" class="btn btn-small" title="zoom in" aria-label="zoom in"
-                        onClick=${() => zoomAt(svgRef.current.clientWidth / 2, svgRef.current.clientHeight / 2, 1.3)}>+</button>
+                        onClick=${() => zoomAt(cvRef.current.clientWidth / 2, cvRef.current.clientHeight / 2, 1.3)}>+</button>
                     <button type="button" class="btn btn-small" title="zoom out" aria-label="zoom out"
-                        onClick=${() => zoomAt(svgRef.current.clientWidth / 2, svgRef.current.clientHeight / 2, 1 / 1.3)}>−</button>
-                    <button type="button" class="btn btn-small" title="show the whole graph" onClick=${() => { fitted.current = true; fit(); }}>Fit</button>
+                        onClick=${() => zoomAt(cvRef.current.clientWidth / 2, cvRef.current.clientHeight / 2, 1 / 1.3)}>−</button>
+                    <button type="button" class="btn btn-small" title="show the whole graph" onClick=${() => { fitted.current = true; fit(); paintSoon(); }}>Fit</button>
                 </div>
                 ${g && res ? html`<div class="graph-count">
                     <span><i class="lg past"></i>built on</span><span><i class="lg center"></i>this paper</span><span><i class="lg future"></i>built on it</span>

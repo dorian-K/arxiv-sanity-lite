@@ -799,9 +799,8 @@ details.danger form { margin-top: 10px; }
 @media (prefers-color-scheme: dark) { .graph-page { --g-past: #7ea3ff; --g-future: #f0a35a; --g-other: #8c8f96; } }
 .graph-kicker { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
 .graph-head-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
-.graph-open { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.graph-open { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .graph-open input { width: 240px; max-width: 60vw; }
-.graph-open { position: relative; }
 .graph-open .form-error { flex-basis: 100%; margin: 0; }
 .graph-matches { position: absolute; top: 100%; right: 0; z-index: 20; width: min(520px, 92vw); margin: 4px 0 0; padding: 8px 12px;
     list-style: none; box-shadow: 0 6px 24px rgba(0, 0, 0, .18); max-height: 60vh; overflow: auto; }
@@ -816,13 +815,9 @@ body:has(.graph-page) #header { padding-left: 16px; padding-right: 16px; }
 .graph-wrap { display: grid; grid-template-columns: 1fr clamp(300px, 22vw, 380px); gap: 12px; align-items: start; }
 .graph-canvas { position: relative; height: calc(100vh - 110px); height: calc(100dvh - 110px); min-height: 420px; overscroll-behavior: contain; touch-action: none; border: 1px solid var(--border); border-radius: 14px;
     background: radial-gradient(ellipse at 50% 45%, var(--surface), var(--bg)); overflow: hidden; }
-.graph-svg { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; user-select: none; }
-.graph-svg:active { cursor: grabbing; }
+.graph-cv { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; user-select: none; }
+.graph-cv:active { cursor: grabbing; }
 .graph-loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
-.graph-band { fill: transparent; }
-.graph-band.odd { fill: var(--text); fill-opacity: .025; }
-.graph-ruler { fill: var(--surface); fill-opacity: .85; }
-.graph-years text { font-size: 11px; fill: var(--muted); text-anchor: middle; font-variant-numeric: tabular-nums; }
 .graph-zoom { position: absolute; right: 8px; top: 30px; display: flex; gap: 4px; }
 .graph-count { position: absolute; left: 10px; right: 10px; bottom: 8px; display: flex; flex-wrap: wrap; gap: 2px 12px;
     font-size: 12px; align-items: center; pointer-events: none; }
@@ -835,45 +830,8 @@ body:has(.graph-page) #header { padding-left: 16px; padding-right: 16px; }
 .lg.saved { border: 2px solid var(--g-saved); background: var(--surface); width: 6px; height: 6px; }
 .lg.ghost { border: 2px dashed var(--g-ghost); width: 6px; height: 6px; }
 
-.graph-edge { fill: none; stroke: var(--g-other); stroke-opacity: .28; stroke-width: 1.1; }
-/* a new citation draws itself in (dashes only then: a thousand dashed curves were slow to paint) */
-.graph-edge.fresh { stroke-dasharray: 1; animation: graphdraw .9s ease-out; }
-.graph-edge.past { stroke: var(--g-past); }
-.graph-edge.future { stroke: var(--g-future); }
-.graph-edge.on { stroke-opacity: .9; stroke-width: 2; }
-.graph-edge.dim { stroke-opacity: .06; }
-@keyframes graphdraw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
-
-.graph-node { cursor: pointer; transition: opacity .2s; }
-.graph-node.dim { opacity: .18; }
-.graph-node.fresh .graph-dot { transform-box: fill-box; transform-origin: center; animation: graphsprout .6s cubic-bezier(.2, 1.5, .4, 1); }
-@keyframes graphsprout { from { transform: scale(0); } }
-.graph-dot { fill: var(--g-other); stroke: var(--surface); stroke-width: 2; }
-.graph-node.past .graph-dot { fill: var(--g-past); }
-.graph-node.future .graph-dot { fill: var(--g-future); }
-.graph-node.center .graph-dot { fill: var(--accent); stroke-width: 3; filter: drop-shadow(0 0 6px var(--accent)); }
-/* not read yet: a hollow ring of its color */
-.graph-node.new .graph-dot, .graph-node.queued .graph-dot, .graph-node.failed .graph-dot { fill: var(--surface); stroke-width: 2.2; }
-.graph-node.new.past .graph-dot, .graph-node.queued.past .graph-dot { stroke: var(--g-past); }
-.graph-node.new.future .graph-dot, .graph-node.queued.future .graph-dot { stroke: var(--g-future); }
-.graph-node.new.other .graph-dot, .graph-node.failed .graph-dot { stroke: var(--g-other); }
-.graph-node.new.center .graph-dot { stroke: var(--accent); }
-.graph-node.away .graph-dot { stroke-dasharray: 3 2; }
-.graph-node.selected .graph-dot { stroke: var(--text); stroke-width: 3; }
-/* ghosts: alike in content, no citation between them and the paper */
-.graph-ghost .graph-dot { fill: var(--g-ghost); fill-opacity: .22; stroke: var(--g-ghost); stroke-dasharray: 3 2; stroke-width: 2; }
-/* a ghost hangs on a thread from the paper it is alike to */
-.graph-thread { stroke: var(--g-ghost); stroke-width: 1.2; stroke-dasharray: 2 4; opacity: .55; vector-effect: non-scaling-stroke; }
-.graph-thread.dim { opacity: .12; }
-.graph-ghost:hover .graph-dot { fill-opacity: .35; }
+/* the papers and citations themselves are painted on a canvas: their looks are in graph.js (drawGraph) */
 .graph-ghosts h3 { color: var(--g-ghost); }
-.graph-halo { fill: none; stroke: var(--g-saved); stroke-width: 2.5; }
-/* being read: a light running around it */
-.graph-scan { fill: none; stroke: var(--link); stroke-width: 2.5; stroke-dasharray: .25 .75; animation: graphscan 1.4s linear infinite; }
-@keyframes graphscan { to { stroke-dashoffset: -1; } }
-.graph-label { fill: var(--text); text-anchor: middle; paint-order: stroke; stroke: var(--surface); stroke-width: 4px;
-    stroke-linejoin: round; pointer-events: none; font-weight: 500; }
-.graph-node.center .graph-label { font-weight: 700; }
 .graph-tip { position: absolute; max-width: 250px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 10px;
     background: var(--surface); box-shadow: 0 6px 24px rgba(0, 0, 0, .14); font-size: 13px; line-height: 1.35; pointer-events: none; }
 .graph-tip .muted { font-size: 12px; margin-top: 3px; }
@@ -900,7 +858,6 @@ body:has(.graph-page) #header { padding-left: 16px; padding-right: 16px; }
     .graph-side { position: static; max-height: none; overflow: visible; }
     .graph-tip { display: none; }
 }
-@media (prefers-reduced-motion: reduce) { .graph-scan { animation-duration: 4s; } .graph-edge, .graph-node.fresh .graph-dot { animation: none; } }
 
 .missing-paper { margin: 12px 0; }
 .missing-add { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

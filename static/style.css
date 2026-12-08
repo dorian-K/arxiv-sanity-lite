@@ -801,12 +801,20 @@ details.danger form { margin-top: 10px; }
 .graph-head-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .graph-open { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .graph-open input { width: 240px; max-width: 60vw; }
+.graph-open { position: relative; }
 .graph-open .form-error { flex-basis: 100%; margin: 0; }
+.graph-matches { position: absolute; top: 100%; right: 0; z-index: 20; width: min(520px, 92vw); margin: 4px 0 0; padding: 8px 12px;
+    list-style: none; box-shadow: 0 6px 24px rgba(0, 0, 0, .18); max-height: 60vh; overflow: auto; }
+.graph-matches li { margin: 5px 0; line-height: 1.3; }
+.graph-matches .linkbtn { text-align: left; font-size: 14px; }
 .graph-head h1 { font-size: 21px; margin: 2px 0 6px; line-height: 1.3; }
 .graph-head h1 a { color: var(--text); }
 .graph-head p { margin: 0 0 12px; max-width: 80ch; }
-.graph-wrap { display: grid; grid-template-columns: 1fr 300px; gap: 12px; align-items: start; }
-.graph-canvas { position: relative; height: 74vh; min-height: 380px; border: 1px solid var(--border); border-radius: 14px;
+/* the graph takes the whole width of the window (other pages stay a readable column) and nearly its height */
+main:has(> .graph-page) { max-width: 2000px; }
+body:has(.graph-page) #header { padding-left: 16px; padding-right: 16px; }
+.graph-wrap { display: grid; grid-template-columns: 1fr clamp(300px, 22vw, 380px); gap: 12px; align-items: start; }
+.graph-canvas { position: relative; height: calc(100vh - 110px); height: calc(100dvh - 110px); min-height: 420px; overscroll-behavior: contain; touch-action: none; border: 1px solid var(--border); border-radius: 14px;
     background: radial-gradient(ellipse at 50% 45%, var(--surface), var(--bg)); overflow: hidden; }
 .graph-svg { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; user-select: none; }
 .graph-svg:active { cursor: grabbing; }
@@ -827,19 +835,20 @@ details.danger form { margin-top: 10px; }
 .lg.saved { border: 2px solid var(--g-saved); background: var(--surface); width: 6px; height: 6px; }
 .lg.ghost { border: 2px dashed var(--g-ghost); width: 6px; height: 6px; }
 
-.graph-edge { fill: none; stroke: var(--g-other); stroke-opacity: .28; stroke-width: 1.1; stroke-dasharray: 1; stroke-dashoffset: 0;
-    animation: graphdraw .9s ease-out; transition: stroke-opacity .2s; }
+.graph-edge { fill: none; stroke: var(--g-other); stroke-opacity: .28; stroke-width: 1.1; }
+/* a new citation draws itself in (dashes only then: a thousand dashed curves were slow to paint) */
+.graph-edge.fresh { stroke-dasharray: 1; animation: graphdraw .9s ease-out; }
 .graph-edge.past { stroke: var(--g-past); }
 .graph-edge.future { stroke: var(--g-future); }
 .graph-edge.on { stroke-opacity: .9; stroke-width: 2; }
 .graph-edge.dim { stroke-opacity: .06; }
-@keyframes graphdraw { from { stroke-dashoffset: 1; } }
+@keyframes graphdraw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
 
 .graph-node { cursor: pointer; transition: opacity .2s; }
 .graph-node.dim { opacity: .18; }
 .graph-node.fresh .graph-dot { transform-box: fill-box; transform-origin: center; animation: graphsprout .6s cubic-bezier(.2, 1.5, .4, 1); }
 @keyframes graphsprout { from { transform: scale(0); } }
-.graph-dot { fill: var(--g-other); stroke: var(--surface); stroke-width: 2; transition: r .3s; }
+.graph-dot { fill: var(--g-other); stroke: var(--surface); stroke-width: 2; }
 .graph-node.past .graph-dot { fill: var(--g-past); }
 .graph-node.future .graph-dot { fill: var(--g-future); }
 .graph-node.center .graph-dot { fill: var(--accent); stroke-width: 3; filter: drop-shadow(0 0 6px var(--accent)); }
@@ -869,7 +878,7 @@ details.danger form { margin-top: 10px; }
     background: var(--surface); box-shadow: 0 6px 24px rgba(0, 0, 0, .14); font-size: 13px; line-height: 1.35; pointer-events: none; }
 .graph-tip .muted { font-size: 12px; margin-top: 3px; }
 
-.graph-side { display: flex; flex-direction: column; gap: 12px; }
+.graph-side { display: flex; flex-direction: column; gap: 12px; position: sticky; top: 8px; max-height: calc(100dvh - 16px); overflow: auto; }
 .graph-side .card { margin: 0; }
 .graph-panel { border-left: 4px solid var(--g-other); }
 .graph-panel.analyzed { border-left-color: var(--link); }
@@ -888,6 +897,7 @@ details.danger form { margin-top: 10px; }
 @media (max-width: 760px) {
     .graph-wrap { grid-template-columns: 1fr; }
     .graph-canvas { height: 62vh; }
+    .graph-side { position: static; max-height: none; overflow: visible; }
     .graph-tip { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { .graph-scan { animation-duration: 4s; } .graph-edge, .graph-node.fresh .graph-dot { animation: none; } }

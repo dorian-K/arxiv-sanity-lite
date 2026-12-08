@@ -116,6 +116,7 @@ def test_closed_signups(client, monkeypatch):
 
 
 def test_search_uses_the_index(client, corpus):
+    import serve
     from aslite.db import get_papers_db
 
     search_papers = get_papers_db().search
@@ -124,6 +125,12 @@ def test_search_uses_the_index(client, corpus):
     assert all(corpus[p]['tags'][0]['term'] == 'cs.CV' for p in pids)
     assert search_papers('"; DROP TABLE papers; --') == ([], [])  # user input never reaches FTS syntax
     assert b'2601.' in client.get('/ui/list?q=vision').data
+
+    # the graph's open box: words that aren't a link or id are searched, the best few offered to pick from
+    got = client.get('/ui/paper_id?q=vision+paper').get_json()['matches']
+    assert 0 < len(got) <= serve.GRAPH_PICK and all(corpus[m['pid']]['tags'][0]['term'] == 'cs.CV' for m in got)
+    assert {'pid', 'title', 'authors', 'year'} <= set(got[0])
+    assert client.get('/ui/paper_id?q=ab').status_code == 400  # too short to search
 
 
 def test_import_papers(client, corpus, monkeypatch):

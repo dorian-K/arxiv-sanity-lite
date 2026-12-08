@@ -138,6 +138,7 @@ RATE_LIMITS = {
     'visitors': (60, 60),
     'agent visitors': (60, 60),  # the same for agents without a token, kept apart (see _visitor_slots)
 }
+GRAPH_PICK = 8  # papers the graph's open box offers for words typed into it
 RATE_LIMITS_ON = os.environ.get('RATE_LIMITS', '1') != '0'
 
 # logged-in users go first (user decision): the slow work of visitors without a login (model fits,
@@ -2342,13 +2343,38 @@ def ui_graph_alike():
 
 @app.route('/ui/paper_id')
 def ui_paper_id():
-    """the paper id in a link or id someone typed (the graph's open box): every site's links are known here, never fetched"""
-    pid = find_paper_id(request.args.get('q', '')[:500])
-    if pid is None:
-        return {
-            'error': 'That is no paper id or link we know (arXiv, ACL Anthology, PMLR, JMLR, CVF, NeurIPS, ISCA).'
-        }, 404
-    return {'pid': pid}
+    """
+    the paper id in a link or id someone typed (the graph's open box): every site's links are known here,
+    never fetched. anything else is searched for by its words (title, authors), and the best few
+    papers come back to pick from
+    """
+    q = request.args.get('q', '')[:500].strip()
+    pid = find_paper_id(q)
+    if pid is not None:
+        return {'pid': pid}
+    if len(q) < 3:
+        return {'error': 'Type a paper id, a link, or words of its title.'}, 400
+    if rate_limited('search'):
+        return too_many('search')
+    pids = get_papers().search(q, limit=GRAPH_PICK)[0]
+    got = get_papers().get_many(pids)
+    matches = []
+    for p in pids:
+        d = got.get(p)
+        if d is None:
+            continue
+        names = [a['name'] for a in d['authors']]
+        matches.append(
+            {
+                'pid': p,
+                'title': d['title'],
+                'authors': (names[0] + (' et al.' if len(names) > 1 else '')) if names else '',
+                'year': time.gmtime(d['_time']).tm_year,
+            }
+        )
+    if not matches:
+        return {'error': 'No paper here matches that. Try other words, or its arXiv id or link.'}, 404
+    return {'matches': matches}
 
 
 @app.route('/graph/analyze', methods=['POST'])

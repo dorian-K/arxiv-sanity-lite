@@ -26,7 +26,7 @@ class Graph {
     constructor(root) {
         this.root = root;
         this.nodes = new Map(); // id -> {id, title, ..., x, y, vx, vy, expanded, born}
-        this.edges = new Map(); // 'a>b' -> [a, b]: a cites b
+        this.edges = new Map(); // 'a>b' -> [a, b, born]: a cites b
         this.alpha = 1;
         this.years = [];
         this.yearW = new Map();
@@ -40,7 +40,8 @@ class Graph {
             if (old) Object.assign(old, n, { expanded: old.expanded, ghost: false });
             else this.place(n, origin, false);
         }
-        for (const [a, b] of res.edges) if (!this.edges.has(a + '>' + b)) this.edges.set(a + '>' + b, [a, b]);
+        const now = performance.now();
+        for (const [a, b] of res.edges) if (!this.edges.has(a + '>' + b)) this.edges.set(a + '>' + b, [a, b, now]);
         const self = this.nodes.get(res.pid);
         self.expanded = true;
         self.ghost = false;
@@ -185,7 +186,26 @@ const reach = (start, next) => {
     return seen;
 };
 
+const FRESH = 900; // ms a new paper or citation is drawn in (an animation)
 const radius = (id, cited, center) => (center ? 13 : 6 + 3.2 * Math.sqrt(cited.get(id) || 0));
+// the citations as a few paths, one per look (side, dim or lit): a path per citation made the browser
+// restyle and repaint a thousand elements every frame. new ones are drawn in, each on its own until then
+const edgePaths = (g, now, classOf) => {
+    const groups = new Map(), out = [];
+    for (const [key, [ia, ib, born]] of g.edges) {
+        const a = g.nodes.get(ia), b = g.nodes.get(ib);
+        if (!a || !b) continue;
+        const mx = (a.x + b.x) / 2;
+        const d = `M${a.x.toFixed(1)},${a.y.toFixed(1)}C${mx.toFixed(1)},${a.y.toFixed(1)} ${mx.toFixed(1)},${b.y.toFixed(1)} ${b.x.toFixed(1)},${b.y.toFixed(1)}`;
+        const cls = classOf(ia, ib);
+        if (now - born < FRESH) { out.push([key, cls + ' fresh', d]); continue; }
+        if (!groups.has(cls)) groups.set(cls, []);
+        groups.get(cls).push(d);
+    }
+    for (const [cls, ds] of groups) out.push([cls, cls, ds.join('')]);
+    return out;
+};
+
 // the years on the ruler, in screen x, leaving out those that would overlap the one before
 const rulerYears = (g, v) => {
     const out = [];
@@ -227,24 +247,33 @@ const lensPicks = (lens, { g, pid, cited, out, ancestors, descendants, alike: al
     return [...sharing.slice(0, LENS_MAX - Math.min(4, content.length)), ...content].slice(0, LENS_MAX);
 };
 
-// the box at the top: a graph around another paper
+// the box at the top: a graph around another paper, by its id, a link, or words of its title
 const OpenPaper = () => {
     const [err, setErr] = useState('');
+    const [matches, setMatches] = useState(null);
+    const [busy, setBusy] = useState(false);
+    const open = id => { setMatches(null); navigate('/graph?pid=' + encodeURIComponent(id)); };
     const submit = e => {
         e.preventDefault();
         const form = e.target;
-        // the server knows every site's links (aslite/sources.py)
+        setBusy(true);
+        // the server knows every site's links (aslite/sources.py), and searches anything else
         api('/ui/paper_id?q=' + encodeURIComponent(form.elements.paper.value)).then(r => {
             setErr('');
-            form.reset();
-            navigate('/graph?pid=' + encodeURIComponent(r.pid));
-        }).catch(er => setErr(er.message));
+            if (r.pid) { form.reset(); open(r.pid); } else setMatches(r.matches);
+        }).catch(er => { setErr(er.message); setMatches(null); }).finally(() => setBusy(false));
     };
-    return html`<form class="graph-open" onSubmit=${submit} title="open the citation graph of another paper">
-        <input name="paper" type="text" placeholder="Another paper: id or link" aria-label="id or link of another paper (arXiv, ACL Anthology, PMLR, JMLR, CVF, NeurIPS, ISCA)"
-            autocomplete="off" spellcheck=${false} />
-        <button class="btn btn-small" type="submit">Open graph</button>
+    return html`<form class="graph-open" onSubmit=${submit} title="open the citation graph of another paper: its id, a link to it, or words of its title">
+        <input name="paper" type="text" placeholder="Another paper: title, id or link" aria-label="title words, id or link of another paper (arXiv, ACL Anthology, PMLR, JMLR, CVF, NeurIPS, ISCA)"
+            autocomplete="off" spellcheck=${false} onInput=${() => matches && setMatches(null)}
+            onKeyDown=${e => { if (e.key === 'Escape') setMatches(null); }} />
+        <button class="btn btn-small" type="submit" disabled=${busy}>${busy ? 'Looking…' : 'Open graph'}</button>
         ${err ? html`<span class="form-error small">${err}</span>` : null}
+        ${matches ? html`<ul class="graph-matches card" role="listbox" aria-label="papers matching the words">
+            <li class="muted small">Which one?</li>
+            ${matches.map(x => html`<li key=${x.pid}><button type="button" class="linkbtn" onClick=${() => open(x.pid)}>
+                <${MathText} text=${x.title} /></button><span class="muted small"> ${x.year}${x.authors ? ' · ' + x.authors : ''}</span></li>`)}
+        </ul>` : null}
     </form>`;
 };
 
@@ -276,16 +305,24 @@ export const GraphPage = () => {
     const drag = useRef(null);
     const pointers = useRef(new Map());
     const fitted = useRef(false); // fit the view to the graph until the user moves it
-    const redraw = () => setFrame(f => f + 1);
+    // at most one render per frame: wheel and pointer events come faster than that, and every render
+    // draws the whole graph
+    const pendingDraw = useRef(false);
+    const redraw = () => {
+        if (pendingDraw.current) return;
+        pendingDraw.current = true;
+        requestAnimationFrame(() => { pendingDraw.current = false; setFrame(f => f + 1); });
+    };
 
-    const fit = () => {
+    const fit = now => {
         const svg = svgRef.current, g = gRef.current;
         if (!svg || !g) return;
         const [x0, y0, x1, y1] = g.bounds();
         const w = svg.clientWidth, h = svg.clientHeight;
         const k = Math.min(1.6, 0.92 * Math.min(w / (x1 - x0 + 180), (h - 40) / (y1 - y0 + 90)));
         view.current = { k, x: w / 2 - ((x0 + x1) / 2) * k, y: 20 + (h - 20) / 2 - ((y0 + y1) / 2) * k };
-        redraw();
+        if (now === true) setFrame(f => f + 1);
+        else redraw();
     };
 
     // the layout runs while it moves, and stops when it has settled
@@ -297,8 +334,8 @@ export const GraphPage = () => {
             const g = gRef.current;
             if (!g) { running.current = false; return; }
             const moved = g.tick(drag.current && drag.current.node, g.stats().cited);
-            if (fitted.current) fit();
-            else redraw();
+            if (fitted.current) fit(true);
+            else setFrame(f => f + 1); // in a frame already
             if (moved || drag.current) requestAnimationFrame(step);
             else running.current = false;
         };
@@ -413,16 +450,32 @@ export const GraphPage = () => {
         fitted.current = false;
         redraw();
     };
+    // the wheel and pinches zoom the graph wherever they happen over it (its buttons, legend and tooltip
+    // too), never the page: a trackpad pinch is a wheel event with ctrlKey in Chrome and Firefox, and
+    // gesture events in Safari
+    const canvasRef = useRef(null);
     useEffect(() => {
-        const svg = svgRef.current;
-        if (!svg) return undefined;
+        const box = canvasRef.current, svg = svgRef.current;
+        if (!box || !svg) return undefined;
+        const at = e => { const r = svg.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
         const wheel = e => {
             e.preventDefault();
-            const r = svg.getBoundingClientRect();
-            zoomAt(e.clientX - r.left, e.clientY - r.top, Math.exp(-e.deltaY * 0.0015));
+            const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1; // lines, pages
+            zoomAt(...at(e), Math.exp(-e.deltaY * unit * (e.ctrlKey ? 0.01 : 0.0015)));
         };
-        svg.addEventListener('wheel', wheel, { passive: false });
-        return () => svg.removeEventListener('wheel', wheel);
+        let scale = 1;
+        const gstart = e => { e.preventDefault(); scale = 1; };
+        const gchange = e => { e.preventDefault(); zoomAt(...at(e), e.scale / scale); scale = e.scale; };
+        box.addEventListener('wheel', wheel, { passive: false });
+        box.addEventListener('gesturestart', gstart);
+        box.addEventListener('gesturechange', gchange);
+        box.addEventListener('gestureend', gstart);
+        return () => {
+            box.removeEventListener('wheel', wheel);
+            box.removeEventListener('gesturestart', gstart);
+            box.removeEventListener('gesturechange', gchange);
+            box.removeEventListener('gestureend', gstart);
+        };
     }, [res !== null]);
 
     const down = (e, node) => {
@@ -527,21 +580,17 @@ export const GraphPage = () => {
                 ? ', or to have the server read its references if nobody has yet (about a minute)' : ''}.</p>
         </section>
         <div class="graph-wrap">
-            <div class="graph-canvas">
+            <div class="graph-canvas" ref=${canvasRef}>
                 ${!res ? html`<div class="graph-loading muted">Gathering citations…</div>` : null}
                 <svg ref=${svgRef} class="graph-svg" onPointerMove=${move} onPointerUp=${up} onPointerCancel=${up}
                      onPointerDown=${e => down(e, null)} role="img" aria-label="citation graph">
                     <g transform=${`translate(${v.x},${v.y}) scale(${v.k})`}>
                         ${g ? g.years.map((y, i) => html`<rect key=${'b' + y} class=${'graph-band' + (i % 2 ? ' odd' : '')}
                             x=${g.yearX(y) - g.yearW.get(y) / 2} y="-20000" width=${g.yearW.get(y)} height="40000" />`) : null}
-                        ${g ? [...g.edges.values()].map(([ia, ib]) => {
-                            const a = g.nodes.get(ia), b = g.nodes.get(ib);
-                            const mx = (a.x + b.x) / 2;
+                        ${g ? edgePaths(g, now, (ia, ib) => {
                             const onPath = focus && lit(ia) && lit(ib) && (up_.has(ia) && up_.has(ib) || down_.has(ia) && down_.has(ib));
-                            const cls = 'graph-edge ' + side(ia === pid ? ib : ia) + (focus ? (onPath ? ' on' : ' dim') : lit(ia) && lit(ib) ? '' : ' dim');
-                            return html`<path key=${ia + '>' + ib} class=${cls} pathLength="1"
-                                d=${`M${a.x},${a.y} C${mx},${a.y} ${mx},${b.y} ${b.x},${b.y}`} />`;
-                        }) : null}
+                            return 'graph-edge ' + side(ia === pid ? ib : ia) + (focus ? (onPath ? ' on' : ' dim') : lit(ia) && lit(ib) ? '' : ' dim');
+                        }).map(([key, cls, d]) => html`<path key=${key} class=${cls} d=${d} pathLength="1" />`) : null}
                         ${g ? alike.map(n => {
                             const a = g.nodes.get(subject);
                             return a ? html`<line key=${'~' + n.id} class=${'graph-thread' + (lit(n.id) ? '' : ' dim')}
@@ -557,7 +606,7 @@ export const GraphPage = () => {
                         ${nodes.map(n => {
                             const r = radius(n.id, cited, n.id === pid) * grow;
                             const cls = 'graph-node ' + side(n.id) + ' ' + n.state + (n.saved.length ? ' saved' : '') + (n.here ? '' : ' away')
-                                + (n.id === selected ? ' selected' : '') + (lit(n.id) ? '' : ' dim') + (now - n.born < 900 ? ' fresh' : '');
+                                + (n.id === selected ? ' selected' : '') + (lit(n.id) ? '' : ' dim') + (now - n.born < FRESH ? ' fresh' : '');
                             return html`<g key=${n.id} class=${cls} transform=${`translate(${n.x},${n.y})`}
                                     onPointerDown=${e => down(e, n)} onPointerEnter=${() => setHover(n.id)}
                                     onPointerLeave=${() => setHover(x => (x === n.id ? null : x))}>

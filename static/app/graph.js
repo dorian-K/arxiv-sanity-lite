@@ -18,6 +18,7 @@ import { MathText } from 'app/math';
 
 const YEAR_GAP = 120; // graph units between two years that have papers
 const TOPIC_GAP = 150; // graph units per standard deviation on the topic axis
+const INFLUENCE_PULL = 0.06; // how hard the most cited paper is pulled to the middle height (its topic pulls 0.03)
 const REACH = 200; // graph units: papers further apart don't push each other
 const POLL = 6000; // ms between looks at papers waiting to be read
 const SECONDS_PER_PAPER = 60; // enrich_daemon.py: up to three requests to arxiv.org, 20 s apart
@@ -153,11 +154,19 @@ class Graph {
             const dy = b.y - a.y;
             a.vy += dy * 0.012 * k; b.vy -= dy * 0.012 * k;
         }
+        // the papers much cited here (and the paper itself) are pulled to the middle: to the graph's middle
+        // height and their year's middle, more the more they are cited, so the landmarks stand in one row
+        // across the middle and the rest spreads around them (user request: the graph was hard to read)
+        let most = 1;
+        for (const c of cited.values()) if (c > most) most = c;
         for (const n of ns) {
             const yx = this.yearX(n.year);
-            n.vx += (yx - n.x) * 0.006 * k; // the year is a suggestion: a gentle pull, so crowded years spread sideways
+            const c = n.ghost ? 0 : n.id === this.root ? most : cited.get(n.id) || 0;
+            const w = c >= 2 ? Math.sqrt(c / most) : 0; // 0..1
+            n.vx += (yx - n.x) * (0.006 + 0.02 * w) * k; // the year is a suggestion: a gentle pull, so crowded years spread sideways
             if (n.topic !== undefined) n.vy += (n.topic * TOPIC_GAP - n.y) * 0.03 * k; // its topic's height
             else n.vy -= n.y * 0.004 * k;
+            n.vy -= n.y * INFLUENCE_PULL * w * k;
             if (n === dragging) { n.vx = 0; n.vy = 0; continue; }
             n.vx *= 0.6; n.vy *= 0.6;
             n.x += n.vx; n.y += n.vy;
@@ -801,7 +810,7 @@ export const GraphPage = () => {
             <div class="graph-head-row"><div class="graph-kicker">Citation graph</div><${OpenPaper} /></div>
             <h1>${center ? html`<a href=${center.url}><${MathText} text=${center.title || pid} /></a>` : pid}</h1>
             <p class="muted small">Where this paper comes from, where it went, and what stands next to it. Time runs left to right
-                ${' '}(what a paper cites lies to its left, what cites it to its right), height is topic, from the papers' embeddings.
+                ${' '}(what a paper cites lies to its left, what cites it to its right), height is topic, from the papers' embeddings, except that the papers most cited here are pulled to the middle, as landmarks.
                 ${' '}Pick a question (Read first, Came after, Siblings) to light up its answers; hover a paper to trace its lineage, click one to spread out its citations${res && res.enrich_on && m.logged_in
                 ? ', or to have the server read its references if nobody has yet (about a minute)' : ''}.</p>
         </section>

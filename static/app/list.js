@@ -2,7 +2,7 @@
 // search, newest, similar to a paper), with the user's tags, the tabs of a tag and the
 // ranking's settings. every choice changes the address and fetches /ui/list with it
 import { matcher } from 'app/highlight';
-import { html, setShared, useState, useEffect, me, api, useData, navigate, location, tagRequest, canEdit, Err, useAction, prefetchOnHover } from 'app/lib';
+import { html, setShared, useState, useEffect, useRef, me, api, useData, navigate, location, tagRequest, canEdit, Err, useAction, prefetchOnHover } from 'app/lib';
 import { Page, PaperList, Skeleton, ViewSwitch, WordList, TagCheck, ViewBanner, tagUrl, FOR_YOU_DAYS, withMadeTags } from 'app/papers';
 
 // a page address -> the address of its data
@@ -210,6 +210,13 @@ const Welcome = ({ d, m }) => {
 const Search = ({ q, d }) => {
     const [value, setValue] = useState(q);
     useEffect(() => setValue(q), [q]);
+    // the box is ready to type into when the site opens (user request); not on touch screens, where
+    // focusing it would pop up the keyboard over the papers, and never taken from a field already in use
+    const field = useRef(null);
+    useEffect(() => {
+        const el = field.current, active = document.activeElement;
+        if (el && matchMedia('(pointer: fine)').matches && (!active || active === document.body)) el.focus({ preventScroll: true });
+    }, []);
     const submit = e => {
         e.preventDefault();
         const p = new URLSearchParams({ q: e.target.elements.q.value });
@@ -218,7 +225,7 @@ const Search = ({ q, d }) => {
     };
     return html`
     <form id="searchrow" onSubmit=${submit}>
-        <input name="q" type="search" id="qfield" value=${value} onInput=${e => setValue(e.target.value)}
+        <input name="q" type="search" id="qfield" ref=${field} value=${value} onInput=${e => setValue(e.target.value)}
                placeholder="Search papers…" aria-label="search" />
         <button type="submit" class="btn btn-primary">Search</button>
     </form>`;

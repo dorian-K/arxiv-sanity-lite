@@ -498,6 +498,7 @@ const LENSES = {
     first: ['Read first', 'What this paper builds on, most cited around here first: the foundations to know before reading it.'],
     next: ['Came after', 'Papers citing it, newest first, then newer papers alike in content that don\'t cite it (a recent paper has barely been cited yet).'],
     siblings: ['Siblings', 'Papers working on the same thing: sharing the most of its references, or close in content with no citation between them.'],
+    all: ['All', 'Every paper on the graph, the most cited here first.'], // user request: one list of everything shown
 };
 const LENS_MAX = 10;
 const SPREAD_KEY = 'resanity-graph-spread';
@@ -529,6 +530,11 @@ const lensPicks = (lens, { g, pid, cited, out, ancestors, descendants, alike: al
     return [...sharing.slice(0, LENS_MAX - Math.min(4, content.length)), ...content].slice(0, LENS_MAX);
 };
 
+// every paper on the graph (not the ghosts), the most cited here first, then the newest
+const allPicks = (nodes, cited) => nodes.map(n => ({ n, c: cited.get(n.id) || 0 }))
+    .sort((a, b) => b.c - a.c || (b.n.year || 0) - (a.n.year || 0))
+    .map(({ n, c }) => ({ n, why: 'cited ' + c + '× here' }));
+
 // what reach() finds from any of several papers
 const reachAll = (g, starts, dir) => {
     if (starts.length === 1) return g.reach(starts[0], dir);
@@ -539,6 +545,7 @@ const reachAll = (g, starts, dir) => {
 
 // a tag's graph with no paper selected: the lenses look at the tag's papers together
 const TAG_LENSES = {
+    all: LENSES.all[1],
     first: 'What the papers of this tag build on, cited by the most of them first: the common ground to know.',
     next: 'Papers citing the papers of this tag, newest first: what came of them.',
     siblings: 'Papers outside the tag sharing the most references with its papers: likely candidates for it.',
@@ -966,7 +973,7 @@ export const GraphPage = () => {
     const sim = new Map((alikeOf.current.get(subject) || []).map(x => [x.id, x.similarity]));
     const alike = g ? [...sim.keys()].map(id => g.nodes.get(id)).filter(Boolean) : [];
     const ghostList = all.filter(n => n.ghost);
-    const picks = !g ? [] : subject ? lensPicks(lens, { g, pid: subject, cited, out, ancestors: g.reach(subject, 'out'), descendants: g.reach(subject, 'inn'), alike, sim })
+    const picks = !g ? [] : lens === 'all' ? allPicks(nodes, cited) : subject ? lensPicks(lens, { g, pid: subject, cited, out, ancestors: g.reach(subject, 'out'), descendants: g.reach(subject, 'inn'), alike, sim })
         : tagPicks(lens, { g, inTag, out });
     const rank = new Map(picks.map((p, i) => [p.n.id, i + 1]));
     const focus = hover;

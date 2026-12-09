@@ -29,6 +29,7 @@ export class Graph {
         this.root = root;
         // a random draw of its own, seeded by the graph's address: the same address lays out the same way
         this.random = seeded(seed);
+        this.spread = 1; // the spacing slider: every distance of the layout times this, the dots stay as big
         this.nodes = new Map(); // id -> {id, title, ..., x, y, vx, vy, expanded, born}
         this.edges = new Map(); // 'a>b' -> [a, b, born]: a cites b
         this.alpha = 1;
@@ -54,7 +55,7 @@ export class Graph {
     }
 
     place(n, origin, ghost) {
-        const y = n.topic !== undefined ? n.topic * TOPIC_GAP : origin.y;
+        const y = n.topic !== undefined ? n.topic * TOPIC_GAP * this.spread : origin.y;
         this.nodes.set(n.id, { ...n, ghost, x: origin.x + (this.random() - 0.5) * 60, y: y + (this.random() - 0.5) * 30, vx: 0, vy: 0, born: performance.now() });
     }
 
@@ -68,12 +69,21 @@ export class Graph {
         this.alpha = Math.max(this.alpha, 0.5);
     }
 
+    // the spacing slider: everything moves apart (or together) at once, and settles from there
+    setSpread(s) {
+        const f = s / this.spread;
+        this.spread = s;
+        for (const n of this.nodes.values()) { n.x *= f; n.y *= f; }
+        this.layoutYears();
+        this.alpha = Math.max(this.alpha, 0.4);
+    }
+
     // years with papers side by side (gaps in time take no room), each as wide as it is crowded
     layoutYears() {
         const count = new Map();
         for (const n of this.nodes.values()) if (n.year) count.set(n.year, (count.get(n.year) || 0) + 1);
         this.years = [...count.keys()].sort();
-        this.yearW = new Map(this.years.map(y => [y, YEAR_GAP * Math.max(1, Math.sqrt(count.get(y) / 5))]));
+        this.yearW = new Map(this.years.map(y => [y, YEAR_GAP * this.spread * Math.max(1, Math.sqrt(count.get(y) / 5))]));
         this.yearC = new Map();
         let x = 0;
         for (const y of this.years) { this.yearC.set(y, x + this.yearW.get(y) / 2); x += this.yearW.get(y); }
@@ -149,18 +159,19 @@ export class Graph {
         if (this.alpha < 0.005) return false;
         const ns = [...this.nodes.values()];
         const k = this.alpha;
-        const rs = ns.map(n => (n.ghost ? 7 : radius(n.id, cited, n.id === this.root)) + 5); // once, not per pair
+        const s = this.spread, reach = REACH * s, push = 700 * s * s; // the same layout, scaled
+        const rs = ns.map(n => (n.ghost ? 7 : radius(n.id, cited, n.id === this.root)) + 5 * s); // once, not per pair
         // a cell is as wide as the furthest either force reaches (the push: 1.5 years sideways, 200 units)
-        const cell = Math.max(REACH, 2 * Math.max(0, ...rs));
+        const cell = Math.max(reach, 2 * Math.max(0, ...rs));
         nearPairs(ns, cell, (a, b) => {
             let dx = a.x - b.x;
-            if (Math.abs(dx) > 1.5 * YEAR_GAP) return;
+            if (Math.abs(dx) > 1.5 * YEAR_GAP * s) return;
             if (Math.abs(dx) < 0.5) dx = this.random() - 0.5;
             let dy = a.y - b.y;
             if (Math.abs(dy) < 0.5) dy = this.random() - 0.5;
             const d2 = dx * dx + dy * dy;
-            if (d2 > REACH * REACH) return;
-            const f = (700 * k) / Math.max(d2, 30);
+            if (d2 > reach * reach) return;
+            const f = (push * k) / Math.max(d2, 30);
             // twice as hard sideways: a crowded year spreads out along time rather than into a tall column
             a.vx += 2 * dx * f; a.vy += dy * f;
             b.vx -= 2 * dx * f; b.vy -= dy * f;
@@ -180,7 +191,7 @@ export class Graph {
             const c = n.ghost ? 0 : n.id === this.root ? most : cited.get(n.id) || 0;
             const w = c >= 2 ? Math.sqrt(c / most) : 0; // 0..1
             n.vx += (yx - n.x) * (0.006 + 0.02 * w) * k; // the year is a suggestion: a gentle pull, so crowded years spread sideways
-            if (n.topic !== undefined) n.vy += (n.topic * TOPIC_GAP - n.y) * 0.03 * k; // its topic's height
+            if (n.topic !== undefined) n.vy += (n.topic * TOPIC_GAP * s - n.y) * 0.03 * k; // its topic's height
             else n.vy -= n.y * 0.004 * k;
             n.vy -= n.y * INFLUENCE_PULL * w * k;
             if (n === dragging) { n.vx = 0; n.vy = 0; continue; }
@@ -474,6 +485,7 @@ const LENSES = {
     siblings: ['Siblings', 'Papers working on the same thing: sharing the most of its references, or close in content with no citation between them.'],
 };
 const LENS_MAX = 10;
+const SPREAD_KEY = 'resanity-graph-spread';
 const OPEN_MAX = 100; // papers spread out that the address remembers
 
 // the papers each lens picks, best first, each with why
@@ -598,6 +610,13 @@ export const GraphPage = () => {
     // so a reload or a copied link opens the same graph (user request)
     const [selected, setSelected] = useState(url.searchParams.get('sel') || pid);
     const opened = useRef([]); // papers spread out, in order
+    // how far apart the papers are (user request: crowded graphs were hard to click), this browser's choice
+    const [spread, setSpreadState] = useState(() => { try { return Number(localStorage.getItem(SPREAD_KEY)) || 1; } catch (e) { return 1; } });
+    const changeSpread = x => {
+        setSpreadState(x);
+        try { localStorage.setItem(SPREAD_KEY, String(x)); } catch (e) { /* storage blocked: this page only */ }
+        if (gRef.current) { gRef.current.setSpread(x); run(); }
+    };
     const [hover, setHover] = useState(null);
     const [lens, setLens] = useState(LENSES[url.searchParams.get('lens')] ? url.searchParams.get('lens') : 'first');
     const alikeOf = useRef(new Map()); // pid -> the papers alike to it, from the server
@@ -716,6 +735,7 @@ export const GraphPage = () => {
     useEffect(() => {
         const open = (url.searchParams.get('open') || '').split(',').filter(x => x && x !== pid).slice(0, OPEN_MAX);
         gRef.current = new Graph(pid, graphKey + '\n' + open.join(','));
+        gRef.current.spread = spread;
         opened.current = [];
         fitted.current = true;
         setRes(null); setError(''); setSelected(url.searchParams.get('sel') || pid || null); setActionError('');
@@ -950,6 +970,12 @@ export const GraphPage = () => {
                         onClick=${() => zoomAt(cvRef.current.clientWidth / 2, cvRef.current.clientHeight / 2, 1 / 1.3)}>−</button>
                     <button type="button" class="btn btn-small" title="show the whole graph" onClick=${() => { fitted.current = true; fit(); paintSoon(); }}>Fit</button>
                 </div>
+                <label class="graph-spread" title="how far apart the papers are laid out; the dots stay the same size, so more spacing makes crowded parts easier to click">
+                    <span>Spacing</span>
+                    <input type="range" min="0.6" max="3" step="0.1" value=${spread} aria-label="spacing between the papers"
+                        onInput=${e => changeSpread(Number(e.currentTarget.value))} />
+                    <span class="muted small">${spread < 1 ? 'tight' : spread > 1.05 ? 'wide' : 'normal'}</span>
+                </label>
                 ${g && res ? html`<div class="graph-count">
                     <span><i class="lg past"></i>built on</span><span><i class="lg center"></i>${tag ? (subject ? 'selected paper' : 'in the tag') : 'this paper'}</span><span><i class="lg future"></i>built on it</span>
                     <span><i class="lg hollow"></i>not read yet</span><span><i class="lg saved"></i>yours</span>

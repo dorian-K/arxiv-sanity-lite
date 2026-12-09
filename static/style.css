@@ -825,6 +825,10 @@ body:has(.graph-page) #header { padding-left: 16px; padding-right: 16px; }
 .graph-cv:active { cursor: grabbing; }
 .graph-loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
 .graph-zoom { position: absolute; right: 8px; top: 30px; display: flex; gap: 4px; }
+.graph-spread { position: absolute; right: 8px; top: 64px; display: flex; align-items: center; gap: 6px; padding: 2px 8px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 6px; font-size: 13px; }
+.graph-spread input { width: 110px; }
+.graph-spread .small { margin: 0; min-width: 4.5ch; }
 .graph-count { position: absolute; left: 10px; right: 10px; bottom: 8px; display: flex; flex-wrap: wrap; gap: 2px 12px;
     font-size: 12px; align-items: center; pointer-events: none; }
 .graph-count .muted { margin-left: auto; }

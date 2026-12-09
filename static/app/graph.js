@@ -258,6 +258,25 @@ const reach = (start, next) => {
     return seen;
 };
 
+// the graph's colors from the page's CSS, as rgb() a canvas takes: the custom properties hold light-dark(),
+// so each is resolved on a probe element's color. again only when the theme changes
+const COLOR_VARS = { past: '--g-past', future: '--g-future', other: '--g-other', saved: '--g-saved', ghost: '--g-ghost',
+    accent: '--accent', surface: '--surface', text: '--text', muted: '--muted', link: '--link' };
+let colorCache = null;
+const colors = page => {
+    const key = (document.documentElement.dataset.theme || '') + matchMedia('(prefers-color-scheme: dark)').matches;
+    if (colorCache && colorCache.key === key && colorCache.page === page) return colorCache.C;
+    const probe = document.createElement('span');
+    probe.style.display = 'none';
+    page.appendChild(probe);
+    const C = {};
+    for (const [k, name] of Object.entries(COLOR_VARS)) { probe.style.color = `var(${name})`; C[k] = getComputedStyle(probe).color; }
+    C.font = getComputedStyle(page).fontFamily;
+    probe.remove();
+    colorCache = { key, page, C };
+    return C;
+};
+
 const FRESH = 900; // ms a new paper or citation is drawn in (an animation)
 const radius = (id, cited, center) => (center ? 13 : 6 + 3.2 * Math.sqrt(cited.get(id) || 0));
 // the years on the ruler, in screen x, leaving out those that would overlap the one before
@@ -342,12 +361,7 @@ const drawGraph = (cv, g, v, L, page) => {
         cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
     }
     const ctx = cv.getContext('2d');
-    const css = getComputedStyle(page);
-    const col = name => css.getPropertyValue(name).trim();
-    const C = {
-        past: col('--g-past'), future: col('--g-future'), other: col('--g-other'), saved: col('--g-saved'), ghost: col('--g-ghost'),
-        accent: col('--accent'), surface: col('--surface'), text: col('--text'), muted: col('--muted'), link: col('--link'),
-    };
+    const C = colors(page);
     const sideColor = sd => (sd === 'past' ? C.past : sd === 'future' ? C.future : sd === 'center' ? C.accent : C.other);
     const now = performance.now(), k = v.k;
     const grow = k < 1 ? Math.pow(1 / k, 0.65) : 1; // papers keep a readable size when zoomed out to fit a wide graph
@@ -451,7 +465,7 @@ const drawGraph = (cv, g, v, L, page) => {
     // cited, then (zoomed in) any; one that would cover a label already placed is left out
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.globalAlpha = 1;
-    const family = css.fontFamily;
+    const family = C.font;
     const want = k > 1.2 ? [...L.want, ...g.nodes.keys()] : L.want;
     const boxes = [], done = new Set();
     ctx.textAlign = 'center'; ctx.lineJoin = 'round'; ctx.lineWidth = 4; ctx.strokeStyle = C.surface; ctx.fillStyle = C.text;
@@ -651,6 +665,13 @@ export const GraphPage = () => {
         requestAnimationFrame(() => { pendingPaint.current = false; paint(); });
     };
     useEffect(() => paintSoon()); // after every render
+    // another theme: painted again in its colors (a render, so the citations' layer is too)
+    useEffect(() => {
+        const mq = matchMedia('(prefers-color-scheme: dark)');
+        window.addEventListener('resanity-theme', redraw);
+        mq.addEventListener('change', redraw);
+        return () => { window.removeEventListener('resanity-theme', redraw); mq.removeEventListener('change', redraw); };
+    }, []);
 
     const fit = () => {
         const cv = cvRef.current, g = gRef.current;

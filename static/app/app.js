@@ -1,7 +1,7 @@
 // the app: header, footer and the page for the address. who is logged in comes first (/ui/me),
 // each page then fetches its own data (see lib.js)
 import { render } from 'preact';
-import { html, useEffect, useRef, me, refreshMe, api, load, location, shared, setAddress, SHARED_PATHS, offline, unsynced, flushChanges, rememberMe, lastMe, slowCopy, SLOW_MS } from 'app/lib';
+import { html, useState, useEffect, useRef, me, refreshMe, api, load, location, shared, setAddress, SHARED_PATHS, offline, unsynced, flushChanges, rememberMe, lastMe, slowCopy, SLOW_MS } from 'app/lib';
 import { initAbout } from 'app/papers';
 import { ListPage, listPath } from 'app/list';
 import { DigestPage, InspectPage, StatsPage, TextPage } from 'app/pages';
@@ -52,6 +52,38 @@ const Locked = ({ label, text }) => html`
         <span class="tabpop navpop" role="tooltip">${text} <b>Log in to use it.</b></span>
     </button>`;
 
+// light or dark: a click shows the other one and keeps the choice in this browser; a choice equal to
+// the system's is forgotten, so the page follows the system again (user request: an easier way than
+// the system setting). static/app/theme.js applies it before the page is drawn
+const THEME_KEY = 'resanity-theme';
+const systemDark = window.matchMedia('(prefers-color-scheme: dark)');
+const ThemeToggle = () => {
+    const [, setTick] = useState(0);
+    useEffect(() => {
+        const f = () => setTick(t => t + 1);
+        systemDark.addEventListener('change', f);
+        return () => systemDark.removeEventListener('change', f);
+    }, []);
+    const chosen = document.documentElement.dataset.theme;
+    const dark = chosen ? chosen === 'dark' : systemDark.matches;
+    const flip = () => {
+        const next = dark ? 'light' : 'dark';
+        const follows = next === (systemDark.matches ? 'dark' : 'light');
+        if (follows) delete document.documentElement.dataset.theme;
+        else document.documentElement.dataset.theme = next;
+        try {
+            if (follows) localStorage.removeItem(THEME_KEY);
+            else localStorage.setItem(THEME_KEY, next);
+        } catch (e) { /* storage blocked: this page only */ }
+        setTick(t => t + 1);
+        window.dispatchEvent(new Event('resanity-theme')); // for what paints its own colors (the graph's canvas)
+    };
+    const label = dark ? 'Switch to light mode' : 'Switch to dark mode';
+    return html`<button type="button" class="theme-toggle" onClick=${flip} aria-label=${label}
+        title=${label + (chosen ? ' (your choice in this browser; the system says ' + (systemDark.matches ? 'dark' : 'light') + ')' : ' (following your system now)')}>
+        ${dark ? '☀' : '☾'}</button>`;
+};
+
 const Header = ({ m }) => {
     const n = unsynced.use();
     return html`
@@ -66,6 +98,7 @@ const Header = ({ m }) => {
             ${m.user && !m.readonly ? html`<a href="/offline" title="keep your papers and their PDFs on this device, for reading without a network (on a plane)">✈ offline</a>` : null}
             <a href="/profile" class=${m.user ? 'nav-user' : 'nav-login'} title=${m.readonly ? 'read-only view' : null}>
                 ${m.readonly ? '👁 ' + m.user : m.user || 'log in'}</a>
+            <${ThemeToggle} />
             ${n ? html`<a href="/offline" class="nav-unsynced" title="changes made offline, sent when the server can be reached">⟳ ${n} to send</a>` : null}
         </nav>
     </header>`;

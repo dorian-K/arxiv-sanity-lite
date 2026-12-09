@@ -167,7 +167,7 @@ async function keepApp(extra) {
     const shell = await fetch('/', { cache: 'no-cache' });
     if (shell.ok) await (await caches.open('shell-v1')).put('/', shell);
     const urls = new Set(extra);
-    document.querySelectorAll('link[rel="modulepreload"], script[type="module"][src], link[rel="stylesheet"]')
+    document.querySelectorAll('link[rel="modulepreload"], script[src], link[rel="stylesheet"]')
         .forEach(e => urls.add(e.getAttribute('href') || e.getAttribute('src')));
     try {
         Object.values(JSON.parse(document.querySelector('script[type="importmap"]').textContent).imports).forEach(u => urls.add(u));

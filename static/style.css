@@ -2,50 +2,32 @@
    tokens, light and dark */
 
 :root {
-    --bg: #f5f4f0;
-    --surface: #ffffff;
-    --surface-2: #f0efea;
-    --text: #1c1b19;
-    --muted: #6b6963;
-    --border: #e3e1da;
-    --search-mark: rgba(255, 196, 0, 0.32);
-    --accent: #b31b1b;          /* arXiv red */
+    /* light and dark in one place: light-dark() takes the light value, or the dark one where the page's
+       color-scheme is dark: the system's choice, or the header's toggle (data-theme, static/app/theme.js) */
+    color-scheme: light dark;
+    --bg: light-dark(#f5f4f0, #131312);
+    --surface: light-dark(#ffffff, #1c1c1b);
+    --surface-2: light-dark(#f0efea, #262624);
+    --text: light-dark(#1c1b19, #ebe9e4);
+    --muted: light-dark(#6b6963, #a19e96);
+    --border: light-dark(#e3e1da, #33322f);
+    --search-mark: light-dark(rgba(255, 196, 0, 0.32), rgba(255, 196, 0, 0.22));
+    --accent: light-dark(#b31b1b, #c93a3a);  /* arXiv red */
     --accent-text: #ffffff;
-    --header: #b31b1b;
-    --link: #1f4fbf;
-    --tag: #2f5bd3;
-    --tag-soft: #e6ecfb;
-    --neg: #b4471a;
-    --ok: #2e7d32;
-    --neg-soft: #fbe9e1;
-    --pos-word: #1d7a3e;
-    --shadow: 0 1px 2px rgba(20, 18, 12, .06), 0 1px 1px rgba(20, 18, 12, .04);
+    --header: light-dark(#b31b1b, #7a1616);
+    --link: light-dark(#1f4fbf, #8fb0ff);
+    --tag: light-dark(#2f5bd3, #8fb0ff);
+    --tag-soft: light-dark(#e6ecfb, #24304d);
+    --neg: light-dark(#b4471a, #f0a07a);
+    --ok: light-dark(#2e7d32, #81c995);
+    --neg-soft: light-dark(#fbe9e1, #3d2a20);
+    --pos-word: light-dark(#1d7a3e, #6fd394);
+    --shadow: 0 1px 2px light-dark(rgba(20, 18, 12, .06), transparent), 0 1px 1px light-dark(rgba(20, 18, 12, .04), transparent);
     --radius: 10px;
     --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
 }
-
-@media (prefers-color-scheme: dark) {
-    :root {
-        --bg: #131312;
-        --surface: #1c1c1b;
-        --surface-2: #262624;
-        --text: #ebe9e4;
-        --muted: #a19e96;
-        --border: #33322f;
-        --search-mark: rgba(255, 196, 0, 0.22);
-        --accent: #c93a3a;
-        --accent-text: #ffffff;
-        --header: #7a1616;
-        --link: #8fb0ff;
-        --tag: #8fb0ff;
-        --tag-soft: #24304d;
-        --neg: #f0a07a;
-        --ok: #81c995;
-        --neg-soft: #3d2a20;
-        --pos-word: #6fd394;
-        --shadow: none;
-    }
-}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
 
 /* ---------------------------------------------------------------------------
    base */
@@ -106,6 +88,8 @@ h1 { font-size: 18px; margin: 0 0 12px; }
 #header nav { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 18px; font-size: 15px; }
 #header nav a { opacity: .9; white-space: nowrap; }
 #header nav a:hover { opacity: 1; text-decoration: none; }
+.theme-toggle { padding: 0 2px; border: 0; background: none; color: var(--accent-text); font: inherit; font-size: 17px; line-height: 1; opacity: .9; cursor: pointer; }
+.theme-toggle:hover { opacity: 1; }
 /* a visitor's view of what logged-in users have: grayed out, a popover on hover or tap says what it is */
 .nav-locked { position: relative; padding: 0; border: 0; background: none; font: inherit; color: var(--accent-text); cursor: help; white-space: nowrap; }
 .nav-locked-label { opacity: .45; }
@@ -801,8 +785,8 @@ details.danger form { margin-top: 10px; }
 
 /* the citation graph (static/app/graph.js): a river of time. past (what a paper builds on) in
    blue, future (what builds on it) in amber, the paper itself in the site's red */
-.graph-page { margin-top: 16px; --g-past: #3a6fd8; --g-future: #d9822b; --g-other: #8a8f98; --g-saved: #2a9d55; --g-ghost: #8e5bd0; }
-@media (prefers-color-scheme: dark) { .graph-page { --g-past: #7ea3ff; --g-future: #f0a35a; --g-other: #8c8f96; } }
+.graph-page { margin-top: 16px; --g-past: light-dark(#3a6fd8, #7ea3ff); --g-future: light-dark(#d9822b, #f0a35a);
+    --g-other: light-dark(#8a8f98, #8c8f96); --g-saved: #2a9d55; --g-ghost: #8e5bd0; }
 .graph-kicker { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
 .graph-head-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .graph-open { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
@@ -1019,3 +1003,4 @@ a[data-go] { cursor: pointer; }
 a.crawl { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .paper-page .abstract { line-height: 1.5; }
 .paper-page form { display: inline; }
+.graph-lens .graph-tabs [role="tab"] { flex: 1 1 auto; padding: 6px 4px; } /* the three share the panel's width */

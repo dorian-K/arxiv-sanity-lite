@@ -25,8 +25,10 @@ const SECONDS_PER_PAPER = 60; // enrich_daemon.py: up to three requests to arxiv
 
 // the graph's state outside Preact: positions change every frame
 export class Graph {
-    constructor(root) {
+    constructor(root, seed = root) {
         this.root = root;
+        // a random draw of its own, seeded by the graph's address: the same address lays out the same way
+        this.random = seeded(seed);
         this.nodes = new Map(); // id -> {id, title, ..., x, y, vx, vy, expanded, born}
         this.edges = new Map(); // 'a>b' -> [a, b, born]: a cites b
         this.alpha = 1;
@@ -53,7 +55,7 @@ export class Graph {
 
     place(n, origin, ghost) {
         const y = n.topic !== undefined ? n.topic * TOPIC_GAP : origin.y;
-        this.nodes.set(n.id, { ...n, ghost, x: origin.x + (Math.random() - 0.5) * 60, y: y + (Math.random() - 0.5) * 30, vx: 0, vy: 0, born: performance.now() });
+        this.nodes.set(n.id, { ...n, ghost, x: origin.x + (this.random() - 0.5) * 60, y: y + (this.random() - 0.5) * 30, vx: 0, vy: 0, born: performance.now() });
     }
 
     // the papers alike to one paper (/ui/graph/alike) float around it as ghosts, replacing the last
@@ -127,7 +129,7 @@ export class Graph {
                 if (Math.abs(dx) > min || Math.abs(dy) > min) return;
                 let d = Math.hypot(dx, dy);
                 if (d >= min) return;
-                if (d < 0.01) { dx = Math.random() - 0.5; dy = Math.random() - 0.5; d = Math.hypot(dx, dy); }
+                if (d < 0.01) { dx = this.random() - 0.5; dy = this.random() - 0.5; d = Math.hypot(dx, dy); }
                 const push = (min - d) / d / 2; // half each, mostly sideways in time, a bit in topic
                 a.x += dx * push; a.y += dy * push * 0.7;
                 b.x -= dx * push; b.y -= dy * push * 0.7;
@@ -135,7 +137,7 @@ export class Graph {
                 this.inYear(a); this.inYear(b);
                 const ex = a.x - b.x, ey = a.y - b.y, left = min - Math.hypot(ex, ey);
                 if (left > 0) {
-                    const sy = ey === 0 ? (Math.random() < 0.5 ? -1 : 1) : Math.sign(ey);
+                    const sy = ey === 0 ? (this.random() < 0.5 ? -1 : 1) : Math.sign(ey);
                     const need = Math.sqrt(Math.max(0, min * min - ex * ex)) - Math.abs(ey); // the height that clears them
                     a.y += (sy * need) / 2; b.y -= (sy * need) / 2;
                 }
@@ -153,9 +155,9 @@ export class Graph {
         nearPairs(ns, cell, (a, b) => {
             let dx = a.x - b.x;
             if (Math.abs(dx) > 1.5 * YEAR_GAP) return;
-            if (Math.abs(dx) < 0.5) dx = Math.random() - 0.5;
+            if (Math.abs(dx) < 0.5) dx = this.random() - 0.5;
             let dy = a.y - b.y;
-            if (Math.abs(dy) < 0.5) dy = Math.random() - 0.5;
+            if (Math.abs(dy) < 0.5) dy = this.random() - 0.5;
             const d2 = dx * dx + dy * dy;
             if (d2 > REACH * REACH) return;
             const f = (700 * k) / Math.max(d2, 30);
@@ -202,6 +204,18 @@ export class Graph {
         return x0 === Infinity ? [-100, -100, 100, 100] : [x0, y0, x1, y1];
     }
 }
+
+// mulberry32, seeded by a string's hash
+const seeded = str => {
+    let a = 0x9e3779b9;
+    for (let i = 0; i < (str || '').length; i++) a = Math.imul(a ^ str.charCodeAt(i), 0x85ebca6b) >>> 0;
+    return () => {
+        a = (a + 0x6d2b79f5) >>> 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+};
 
 // calls f(a, b, i, j) once for every two papers in the same or neighbouring cells of a grid of this size:
 // every pair closer than a cell in both directions, and few others
@@ -460,6 +474,7 @@ const LENSES = {
     siblings: ['Siblings', 'Papers working on the same thing: sharing the most of its references, or close in content with no citation between them.'],
 };
 const LENS_MAX = 10;
+const OPEN_MAX = 100; // papers spread out that the address remembers
 
 // the papers each lens picks, best first, each with why
 const lensPicks = (lens, { g, pid, cited, out, ancestors, descendants, alike: alikeList, sim }) => {
@@ -579,9 +594,12 @@ export const GraphPage = () => {
     const [, setFrame] = useState(0);
     const [res, setRes] = useState(null); // the first answer: the center, the queue, whether reading is on
     const [error, setError] = useState('');
-    const [selected, setSelected] = useState(pid);
+    // what was spread out, the selected paper and the lens are kept in the address (open=, sel=, lens=),
+    // so a reload or a copied link opens the same graph (user request)
+    const [selected, setSelected] = useState(url.searchParams.get('sel') || pid);
+    const opened = useRef([]); // papers spread out, in order
     const [hover, setHover] = useState(null);
-    const [lens, setLens] = useState('first');
+    const [lens, setLens] = useState(LENSES[url.searchParams.get('lens')] ? url.searchParams.get('lens') : 'first');
     const alikeOf = useRef(new Map()); // pid -> the papers alike to it, from the server
     const [, setAlikeTick] = useState(0);
     const [busy, setBusy] = useState(false);
@@ -648,12 +666,17 @@ export const GraphPage = () => {
 
     // every answer is checked against the graph it was asked for: a response that arrives after
     // another paper's graph was opened (Back, "Start from here") must not be merged into that one
+    const remember = id => {
+        if (id !== pid && !opened.current.includes(id) && opened.current.length < OPEN_MAX) opened.current.push(id);
+        keepAddress();
+    };
     const expand = id => {
         const g = gRef.current;
         setBusy(true); setActionError('');
         return fetchAround(id).then(r => {
             if (!g || gRef.current !== g) return;
             g.merge(r, id);
+            remember(id);
             setRes(x => ({ ...x, queue: r.queue }));
             run();
         }).catch(e => setActionError(e.message)).finally(() => setBusy(false));
@@ -675,16 +698,35 @@ export const GraphPage = () => {
         }).catch(e => setActionError(e.message)).finally(() => setBusy(false));
     };
 
-    // a new center: a new graph
+    // the address says what the graph shows now (replaced, not a new history entry per click)
+    const keepAddress = (sel = selectedRef.current, ln = lensRef.current) => {
+        const u = new URL(window.location.href);
+        const set = (k, v) => (v ? u.searchParams.set(k, v) : u.searchParams.delete(k));
+        set('open', opened.current.join(','));
+        set('sel', sel && sel !== pid ? sel : '');
+        set('lens', ln !== 'first' ? ln : '');
+        if (u.href !== window.location.href) history.replaceState(history.state, '', u.href);
+    };
+    const selectedRef = useRef(selected), lensRef = useRef(lens);
+    selectedRef.current = selected; lensRef.current = lens;
+    useEffect(() => { if (res) keepAddress(); }, [selected, lens, res !== null]);
+
+    // a new center: a new graph, with the papers the address says were spread out (all fetched before the
+    // layout starts, merged in their order, so the same address gives the same graph)
     useEffect(() => {
-        gRef.current = new Graph(pid);
+        const open = (url.searchParams.get('open') || '').split(',').filter(x => x && x !== pid).slice(0, OPEN_MAX);
+        gRef.current = new Graph(pid, graphKey + '\n' + open.join(','));
+        opened.current = [];
         fitted.current = true;
-        setRes(null); setError(''); setSelected(pid || null); setActionError('');
+        setRes(null); setError(''); setSelected(url.searchParams.get('sel') || pid || null); setActionError('');
         if (!pid && !tag) return undefined;
         const g = gRef.current;
-        (pid ? fetchAround(pid) : api('/ui/graph?' + scope().slice(1))).then(r => {
+        const first = pid ? fetchAround(pid) : api('/ui/graph?' + scope().slice(1));
+        const more = Promise.all(open.map(id => fetchAround(id).catch(() => null)));
+        Promise.all([first, more]).then(([r, rest]) => {
             if (gRef.current !== g) return; // another paper's graph by now
             g.merge(r, pid);
+            open.forEach((id, i) => { if (rest[i]) { g.merge(rest[i], id); opened.current.push(id); } });
             setRes(r);
             if (!pid) { alikeOf.current = new Map(); run(); return; }
             const c = g.nodes.get(pid);
@@ -721,7 +763,7 @@ export const GraphPage = () => {
                     const now = r.nodes.find(x => x.id === n.id);
                     setRes(x => (x ? { ...x, queue: r.queue } : x));
                     if (now && now.state !== 'queued') {
-                        if (now.state === 'analyzed') g.merge(r, n.id);
+                        if (now.state === 'analyzed') { g.merge(r, n.id); remember(n.id); }
                         else Object.assign(n, now);
                         run();
                     }

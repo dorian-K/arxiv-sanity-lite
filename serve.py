@@ -2500,7 +2500,11 @@ def ui_page(name):
     """the text pages, as html the app shows: they stay templates (templates/pages/), the legal ones checked in with the code"""
     if name not in TEXT_PAGES:
         return {'error': 'no such page'}, 404
-    return {'html': render_template(f'pages/{name}.html', operator=OPERATOR, categories=categories_text())}
+    return {
+        'html': render_template(
+            f'pages/{name}.html', operator=OPERATOR, categories=categories_text(), sites=sources.sites_text()
+        )
+    }
 
 
 # -----------------------------------------------------------------------------
@@ -3017,32 +3021,18 @@ def fetch_missing(wanted):
                 failed |= set(batch)
                 continue
             for pid, paper in found.items():
-                twin = arxiv_twin(pdb, _refs_db(), paper)
-                # here already from another site (OpenReview and the proceedings): kept once, as that one,
-                # which was checked against arXiv when it came
-                other = twin_here(pdb, _refs_db(), paper) if twin is None else None
-                if other is not None:
-                    twins[pid] = other
-                    have.add(other)
-                    continue
-                if twin is None and budget > 0:  # no titles table, or a paper newer than it: ask arXiv itself
-                    budget -= 1
-                    on_arxiv = search_arxiv(paper, pid)
-                    if on_arxiv is not None:  # the search answers with the whole paper
-                        twins[pid] = on_arxiv['_id']
-                        if on_arxiv['_id'] in pdb:
-                            have.add(on_arxiv['_id'])
-                        else:
-                            pdb.upsert([on_arxiv])
-                            fetched.add(on_arxiv['_id'])
-                        continue
+                twin, whole, searched = find_twin(pdb, paper, search=budget > 0)
+                budget -= searched  # an arXiv search counts as a fetch
                 if twin is None:
                     pdb.upsert([paper])
                     fetched.add(pid)
                     continue
                 twins[pid] = twin
-                if twin in have or pdb.get_many([twin]):
+                if twin in have or twin in pdb:
                     have.add(twin)
+                elif whole:  # the search answers with the whole paper
+                    pdb.upsert([whole])
+                    fetched.add(twin)
                 elif twin not in arxiv_ids:
                     arxiv_ids.append(twin)
     for i in range(0, len(arxiv_ids), sources.ARXIV.batch):
@@ -3070,28 +3060,48 @@ def not_reached(pid):
     return src.unavailable() or f'{src.label} could not be reached, try again later'
 
 
-def search_arxiv(paper, pid):
+def find_twin(pdb, paper, search):
+    """
+    where a paper fetched from another site is already, so it is kept once: (id, whole paper or None,
+    whether arXiv was searched). first the arXiv paper of the same title (titles table or ours), then a
+    paper here from another site (checked against arXiv when it came), then, if search, one arXiv title
+    search, which answers with the whole paper. (None, None, searched) if it is nowhere
+    """
+    rdb = _refs_db()
+    twin = arxiv_twin(pdb, rdb, paper) or twin_here(pdb, rdb, paper)
+    if twin or not search:
+        return twin, None, False
+    on_arxiv = search_arxiv(paper)
+    return (on_arxiv['_id'] if on_arxiv else None), on_arxiv, True
+
+
+def search_arxiv(paper):
     """paper's twin on arXiv (refs.same_paper), from one search of the arXiv API (counted as a fetch), or None"""
     try:
         with sources.ARXIV.slot():
             return sources.ARXIV.by_title(paper['title'], lambda p: same_paper(p, paper['title'], paper['authors']))
     except Exception as e:  # arXiv unreachable: keep the other site's paper, merge_twins can still join them later
-        print("arxiv title search for %s failed: %s" % (pid, e))
+        print("arxiv title search for %s failed: %s" % (paper['_id'], e))
         return None
     finally:
-        db.log_fetch(g.user, 'title:' + pid)
+        db.log_fetch(g.user, 'title:' + paper['_id'])
 
 
 @app.route('/ui/import')
 def ui_import():
     """the add page: its limits, and the user's tags, suggested by the tag field (a new name creates a tag)"""
     user_tags = sorted(set(db.get_tags(g.user)) | set(db.get_tags(g.user, neg=True))) if g.user else []
-    return {'limit': FETCH_LIMIT_USER, 'max_lines': IMPORT_MAX_LINES, 'user_tags': user_tags}
+    return {
+        'limit': FETCH_LIMIT_USER,
+        'max_lines': IMPORT_MAX_LINES,
+        'user_tags': user_tags,
+        'sites': sources.sites_text(venues=True),
+    }
 
 
 @app.route('/import', methods=['POST'])
 def import_papers():
-    """add papers by link or id (arXiv, ACL Anthology), one per line, fetching the ones we don't have"""
+    """add papers by link or id (arXiv or another site, aslite/sources.py), one per line, fetching the ones we don't have"""
     if g.user is None:
         return not_logged_in()
     if rate_limited('import'):

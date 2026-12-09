@@ -30,7 +30,7 @@ from flask import Blueprint, g, jsonify, redirect, render_template, request, url
 
 from aslite import db
 from aslite.arxiv import categories_text
-from aslite.sources import ARXIV, abs_url, find_paper_id, source_of
+from aslite.sources import ARXIV, abs_url, find_paper_id, sites_text, source_of
 
 bp = Blueprint('agents', __name__)
 site = None  # the serve module, set by register()
@@ -84,7 +84,10 @@ def tool(description, params=None, required=(), access='public', limit='agent', 
     return register
 
 
-def _ids(n=MAX_IDS, what='arXiv ids or links (ACL Anthology ones work too)'):
+IDS_TEXT = 'arXiv ids or links (links to ' + sites_text() + ' work too)'
+
+
+def _ids(n=MAX_IDS, what=IDS_TEXT):
     return {'type': 'array', 'items': {'type': 'string'}, 'maxItems': n, 'description': f'{what} (at most {n})'}
 
 
@@ -259,7 +262,7 @@ SUMMARY_RETRY = 10  # seconds to suggest before asking again for pending ones (o
     the user's token (and over MCP or a POST; a GET only reads), ones without a summary get one started
     now (from the abstract, a few seconds each) and ones not on this site are fetched first (arXiv or the
     site it was published on, within daily limits, at most {FETCH_OTHERS_PER_CALL} from other sites per
-    call; one that is on arXiv too comes back under its arXiv id, see same_as). Without a token
+    call; one that is on arXiv too, or here already from another site, comes back under that id, see same_as). Without a token
     you get the summaries that exist. Answers at once: papers whose summary is still being written are
     in pending; call again for them after retry_after seconds (about {SUMMARY_RETRY}).""",
     {'ids': _ids(SUMMARY_IDS)},
@@ -399,7 +402,7 @@ def rank_like(
 def references(id, full_text=False):
     pid = find_paper_id(id)
     if pid is None:
-        raise ToolError(f'{id!r} is not a paper id (arXiv or ACL Anthology)')
+        raise ToolError(f'{id!r} is not a paper id or link (arXiv, {sites_text()})')
     with db.get_refs_db() as rdb:
         status, src, rows = rdb.references_of(pid)
     if status is None:
@@ -428,7 +431,7 @@ def references(id, full_text=False):
 def cited_by(id, limit=20, offset=0, abstracts=False):
     pid = find_paper_id(id)
     if pid is None:
-        raise ToolError(f'{id!r} is not a paper id (arXiv or ACL Anthology)')
+        raise ToolError(f'{id!r} is not a paper id or link (arXiv, {sites_text()})')
     with db.get_refs_db() as rdb:
         citing, n = rdb.citing(pid), rdb.n_processed()
     times = site.get_times()[0]
@@ -539,8 +542,8 @@ def _check_new_tag(tag):
 
 
 @tool(
-    """Saves papers to one of the user's tags (a new name makes a new tag). Papers that aren't on
-    the site are fetched from arXiv (or the ACL Anthology) first (within daily limits); they count for rankings after
+    f"""Saves papers to one of the user's tags (a new name makes a new tag). Papers that aren't on
+    the site are fetched from arXiv (or {sites_text()}) first (within daily limits); they count for rankings after
     the next index update, usually within an hour. If the token only
     allows agent tags, the tag is always one named agent:... (the prefix is added if missing).""",
     {'ids': _ids(), 'tag': {'type': 'string', 'maxLength': 100}},
@@ -558,7 +561,7 @@ def save_papers(ids, tag):
         for asked in pids:
             if asked in later:
                 continue
-            p = twins.get(asked, asked)  # on arXiv too: saved as the arXiv paper
+            p = twins.get(asked, asked)  # on arXiv or here from another site too: saved as that paper
             twin = f'on {source_of(p).label} too, as {p}: ' if p != asked else ''
             if p in have or p in fetched:
                 db.tag_paper(g.user, p, tag)

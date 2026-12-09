@@ -40,6 +40,7 @@ class Source:
     name = ''  # short, stable
     label = ''  # for people: 'arXiv'
     venue_note = ''  # where a paper's venue comes from, shown next to it
+    venues = ''  # what people know it for, after its name where the sites are listed for people (sites_text)
     host = ''  # the site its pages are on: requests to it share one slot
     pause = 3.5  # seconds between metadata requests across all processes
     batch = 1  # ids per metadata request
@@ -290,6 +291,7 @@ ACL_IN = re.compile(
 
 class Acl(CitationPage):
     name, label, host, pause, category = 'acl', 'the ACL Anthology', 'aclanthology.org', 5, 'cs.CL'
+    venues = 'ACL, EMNLP, NAACL, ...; also ACL DOIs and ids like 2024.acl-long.12'
     venue_note = 'from the ACL Anthology'
     id_re = re.compile(ACL_ID)
     abstract_re = re.compile(r'\bacl-abstract\b')  # not the corrections form's "Correct abstract if needed"
@@ -337,6 +339,7 @@ class Pmlr(CitationPage):
     """Proceedings of Machine Learning Research: ICML, AISTATS, COLT, CoRL, ... (pmlr:v202.aamand23a)"""
 
     name, label, host = 'pmlr', 'PMLR', 'proceedings.mlr.press'
+    venues = 'ICML, AISTATS, COLT, CoRL, ...'
     venue_note = 'from PMLR'
     id_re = re.compile(r'pmlr:v\d+\.[a-z\d-]+')
 
@@ -395,6 +398,7 @@ class Cvf(CitationPage):
     (cvf:ICCV2023.Kirillov_Segment_Anything_ICCV_2023_paper; the folder's '/' as '~' for workshops)"""
 
     name, label, host, category = 'cvf', 'CVF Open Access', 'openaccess.thecvf.com', 'cs.CV'
+    venues = 'CVPR, ICCV, WACV'
     venue_note = 'from CVF Open Access'
     id_re = re.compile(r'cvf:[\w~-]+\.[\w-]+_paper')
 
@@ -463,6 +467,7 @@ class Isca(CitationPage):
     (isca:interspeech_2025.lu25c_interspeech: the event's folder and the paper's file name)"""
 
     name, label, host, category = 'isca', 'ISCA Archive', 'isca-archive.org', 'eess.AS'
+    venues = 'Interspeech'
     venue_note = 'from the ISCA Archive'
     id_re = re.compile(r'isca:[a-z\d]+_\d{4}\.[a-z\d]+_[a-z\d]+')
 
@@ -503,6 +508,7 @@ class OpenReview(Source):
     """
 
     name, label, host, pause = 'openreview', 'OpenReview', 'openreview.net', 5
+    venues = 'ICLR, TMLR, ...'
     venue_note = 'from OpenReview'
     category = 'cs.LG'
     id_re = re.compile(r'openreview:[A-Za-z0-9_-]{5,24}')
@@ -649,6 +655,13 @@ OPENREVIEW = OpenReview()
 # proceedings (the final version) before OpenReview
 SOURCES = (ARXIV, ACL, PMLR, JMLR, CVF, NEURIPS, ISCA, OPENREVIEW)
 OTHERS = SOURCES[1:]
+
+
+def sites_text(venues=False):
+    """the sites other than arXiv, for people: 'the ACL Anthology, PMLR, ... and OpenReview' (venues: with
+    what each is for). every text that lists them is made here, so a new source shows up everywhere"""
+    names = [s.label + (f' ({s.venues})' if venues and s.venues else '') for s in OTHERS]
+    return ', '.join(names[:-1]) + ' and ' + names[-1]
 
 
 def source_of(pid):

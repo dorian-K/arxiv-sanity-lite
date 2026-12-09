@@ -182,8 +182,8 @@ const Tools = ({ d, g, single }) => {
         ${d.words.length ? html`<button type="button" class="linkbtn" onClick=${() => setShowWords(s => !s)}>
             ${showWords ? 'hide the words' : 'why these papers?'}</button>` : null}
         ${single ? html`<${TagCheck} tag=${g.tags} />` : null}
-        ${single ? html`<a ...${costly('taggraph', 'tag=' + encodeURIComponent(g.tags) + (d.viewing ? '&u=' + encodeURIComponent(d.owner) : ''))}
-            title="the tag's papers on a citation graph: what they build on in common, and what came of them">citation graph of this tag</a>` : null}
+        ${single || (g.rank === 'tags' && g.tags === 'all') ? html`<a ...${costly('taggraph', 'tag=' + encodeURIComponent(g.tags) + (d.viewing ? '&u=' + encodeURIComponent(d.owner) : ''))}
+            title="the saved papers on a citation graph: what they build on in common, and what came of them">citation graph of ${single ? 'this tag' : 'all tags'}</a>` : null}
         <${Advanced} g=${g} d=${d} />
     </div>
     ${showWords && d.words.length ? html`<section id="wordwrap"><${WordList} words=${d.words} desc=${d.words_desc} /></section>` : null}`;

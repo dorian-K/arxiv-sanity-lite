@@ -17,7 +17,7 @@ export const withMadeTags = names => [...names, ...[...madeTags].filter(t => !na
 export const FOR_YOU_DAYS = 30; // as in serve.py
 // venues are aslite.arxiv.venue() of what the authors wrote in the comment or journal reference
 const VENUE_NOTE = 'parsed from the arXiv metadata (the authors\' comment or journal reference), not verified';
-// the venue's tooltip: arXiv's needs the caveat in full, other sources (the ACL Anthology) publish the paper themselves
+// the venue's tooltip: arXiv's needs the caveat in full, other sources (proceedings, OpenReview) publish the paper themselves
 const venueNote = p => (p.source === 'arXiv' ? VENUE_NOTE : p.venue_note);
 export const tagUrl = (tag, days = FOR_YOU_DAYS) => '/?rank=tags&tags=' + encodeURIComponent(tag)
     + (days ? '&time_filter=' + days : '') + '&skip_have=yes';

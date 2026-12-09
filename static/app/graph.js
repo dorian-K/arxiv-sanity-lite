@@ -569,7 +569,7 @@ const OpenPaper = () => {
         }).catch(er => { setErr(er.message); setMatches(null); }).finally(() => setBusy(false));
     };
     return html`<form class="graph-open" onSubmit=${submit} title="open the citation graph of another paper: its id, a link to it, or words of its title">
-        <input name="paper" type="text" placeholder="Another paper: title, id or link" aria-label="title words, id or link of another paper (arXiv, ACL Anthology, PMLR, JMLR, CVF, NeurIPS, ISCA, OpenReview)"
+        <input name="paper" type="text" placeholder="Another paper: title, id or link" aria-label="title words, id or link of another paper (arXiv, OpenReview, conference proceedings)"
             autocomplete="off" spellcheck=${false} onInput=${() => matches && setMatches(null)}
             onKeyDown=${e => { if (e.key === 'Escape') setMatches(null); }} />
         <button class="btn btn-small" type="submit" disabled=${busy}>${busy ? 'Looking…' : 'Open graph'}</button>
@@ -728,7 +728,8 @@ export const GraphPage = () => {
         set('open', opened.current.join(','));
         set('sel', sel && sel !== pid ? sel : '');
         set('lens', ln !== 'first' ? ln : '');
-        if (u.href !== window.location.href) history.replaceState(history.state, '', u.href);
+        const href = u.href.replace(/%2C/g, ','); // the list of ids stays readable
+        if (href !== window.location.href) history.replaceState(history.state, '', href);
     };
     const selectedRef = useRef(selected), lensRef = useRef(lens);
     selectedRef.current = selected; lensRef.current = lens;

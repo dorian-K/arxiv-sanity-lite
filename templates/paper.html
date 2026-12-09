@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {# a paper as a plain page, for crawlers (/p/<id>): the content of a card without anything costly
    behind it. people reach the app's pages for it through forms, which crawlers don't submit #}
+{% block theme %}{% endblock %}{# no script at all on crawlers' pages: the system's theme #}
 {% block content %}
 <div class="page paper-page">
     <article class="card">

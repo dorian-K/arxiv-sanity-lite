@@ -15,6 +15,7 @@
 // citation links to it (/ui/graph/alike): related work it missed, or that missed it. A force layout in SVG, no library
 import { html, useState, useEffect, useRef, me, api, location, navigate, Err, costly } from 'app/lib';
 import { MathText } from 'app/math';
+import { paintEdges } from 'app/graph-edges';
 
 const YEAR_GAP = 120; // graph units between two years that have papers
 const TOPIC_GAP = 150; // graph units per standard deviation on the topic axis
@@ -277,6 +278,18 @@ const colors = page => {
     return C;
 };
 
+// label widths, measured once per font and text (zoomed in, every paper on screen is a candidate each frame)
+const widths = new Map();
+const textWidth = (ctx, text) => {
+    const key = ctx.font + '\n' + text;
+    let w = widths.get(key);
+    if (w === undefined) {
+        if (widths.size > 5000) widths.clear();
+        widths.set(key, (w = ctx.measureText(text).width));
+    }
+    return w;
+};
+
 const FRESH = 900; // ms a new paper or citation is drawn in (an animation)
 const radius = (id, cited, center) => (center ? 13 : 6 + 3.2 * Math.sqrt(cited.get(id) || 0));
 // the years on the ruler, in screen x, leaving out those that would overlap the one before
@@ -318,19 +331,19 @@ const edgeState = (L, ia, ib) => [
         ? (L.lit(ia) && L.lit(ib) && ((L.up.has(ia) && L.up.has(ib)) || (L.down.has(ia) && L.down.has(ib))) ? 'on' : 'dim')
         : (L.lit(ia) && L.lit(ib) ? 'plain' : 'dim'),
 ];
-const edgeLook = (ctx, C, sd, st, fade) => {
+// zoomed in, a citation keeps about its width on screen: scaled with the graph it got six times as wide,
+// and wide translucent curves across the whole screen were what made zooming in lag
+const thin = k => Math.pow(Math.max(k, 1), -0.8);
+const edgeLook = (ctx, C, sd, st, fade, k) => {
     ctx.strokeStyle = sd === 'past' ? C.past : sd === 'future' ? C.future : C.other;
     ctx.globalAlpha = (st === 'on' ? 0.9 : st === 'dim' ? 0.06 : 0.28) * fade;
-    ctx.lineWidth = st === 'on' ? 2 : 1.1;
+    ctx.lineWidth = (st === 'on' ? 2 : 1.1) * thin(k);
 };
 
-// the citations at this view onto their own canvas (those still drawing in are left to the main one)
-const edgeLayer = (lc, cw, ch, dpr, g, v, L, C, now) => {
-    if (lc.width !== cw || lc.height !== ch) { lc.width = cw; lc.height = ch; }
-    const ctx = lc.getContext('2d'), k = v.k;
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, cw, ch);
-    ctx.setTransform(dpr * k, 0, 0, dpr * k, dpr * v.x, dpr * v.y);
+// the citations at this view, as a job for paintEdges (graph-edges.js): culled to the screen, grouped by
+// look, dimmed ones first, the traced lineage last (those still drawing in are left to the main canvas)
+const edgeJob = (cw, ch, dpr, g, v, L, C, now) => {
+    const k = v.k;
     const x0 = -v.x / k, x1 = (cw / dpr - v.x) / k, y0 = -v.y / k, y1 = (ch / dpr - v.y) / k;
     const groups = new Map();
     for (const [ia, ib, born] of g.edges.values()) {
@@ -339,21 +352,108 @@ const edgeLayer = (lc, cw, ch, dpr, g, v, L, C, now) => {
         if (Math.max(a.x, b.x) < x0 || Math.min(a.x, b.x) > x1 || Math.max(a.y, b.y) < y0 || Math.min(a.y, b.y) > y1) continue;
         const [sd, st] = edgeState(L, ia, ib), key = st + sd;
         if (!groups.has(key)) groups.set(key, { sd, st, list: [] });
-        groups.get(key).list.push(a, b);
+        groups.get(key).list.push(a.x, a.y, b.x, b.y);
     }
+    const out = [];
     for (const st of ['dim', 'plain', 'on']) {
         for (const gr of groups.values()) {
             if (gr.st !== st) continue;
-            edgeLook(ctx, C, gr.sd, st, 1);
-            ctx.beginPath();
-            for (let i = 0; i < gr.list.length; i += 2) curve(ctx, gr.list[i], gr.list[i + 1]);
-            ctx.stroke();
+            const look = {};
+            edgeLook(look, C, gr.sd, st, 1, k);
+            out.push({ color: look.strokeStyle, alpha: look.globalAlpha, width: look.lineWidth, pts: new Float32Array(gr.list) });
         }
     }
+    return { w: cw, h: ch, dpr, view: { x: v.x, y: v.y, k }, groups: out };
 };
 
-// paints the graph; true while something animates (a paper sprouting, a citation drawing in, one being read)
-const drawGraph = (cv, g, v, L, page) => {
+// the canvas the citations are shown on, under the papers' one. painting them is the slow part, so it is
+// done by a worker (graph-edges.js) whenever it is free, with the newest view and layout, and never holds
+// up a frame; meanwhile the last picture is moved and scaled to the view with a CSS transform (the
+// compositor's work). without workers that can paint offscreen it is painted here, and then not while
+// the view moves (only once it rests, or every MOVING_MS on a long move)
+const MOVING_MS = 250;
+class EdgeLayer {
+    constructor(canvas) {
+        this.canvas = canvas;
+        this.key = null; // what the picture shown was made for
+        this.shown = null; // its view
+        this.view = null; // the view to place it for
+        this.sent = null; // the job the worker is painting
+        this.at = -1e9; // when it was last painted here
+        this.jobs = 0;
+        this.viewKey = null; this.movedAt = -1e9; // when the view last changed (drawGraph)
+        if (typeof OffscreenCanvas !== 'undefined' && 'transferToImageBitmap' in OffscreenCanvas.prototype && typeof Worker !== 'undefined') {
+            try {
+                this.worker = new Worker(import.meta.resolve('app/graph-edges'), { type: 'module' });
+                this.worker.onmessage = e => this.received(e.data);
+                this.worker.onerror = () => this.offscreen();
+                this.bitmaps = canvas.getContext('bitmaprenderer');
+            } catch (err) { this.offscreen(); }
+        }
+        if (!this.bitmaps) this.ctx = canvas.getContext('2d');
+    }
+    // the worker failed (a browser that can't run module workers): painted here onto an OffscreenCanvas
+    offscreen() {
+        if (this.worker) this.worker.terminate();
+        this.worker = null; this.sent = null;
+        if (!this.bitmaps) return;
+        this.local = this.local || new OffscreenCanvas(1, 1);
+    }
+    received(m) {
+        const job = this.sent;
+        this.sent = null;
+        if (!job || m.id !== job.id) return;
+        if (m.error) { this.offscreen(); return; }
+        this.show(job, m.bitmap);
+    }
+    show(job, bitmap) {
+        if (bitmap) this.bitmaps.transferFromImageBitmap(bitmap);
+        this.key = job.key; this.shown = job.view;
+        this.place();
+    }
+    place() {
+        const v = this.view, s = this.shown;
+        if (!v || !s) return;
+        const sc = v.k / s.k;
+        const tf = sc === 1 && v.x === s.x && v.y === s.y ? '' : `translate(${v.x - s.x * sc}px, ${v.y - s.y * sc}px) scale(${sc})`;
+        if (this.canvas.style.transform !== tf) this.canvas.style.transform = tf;
+    }
+    // brings the picture up to date with key if it can (make() gives the job); true while it isn't
+    update(key, v, moving, make) {
+        this.view = v;
+        const now = performance.now();
+        if (this.sent && now - this.sent.at > 3000) this.sent = null; // lost (a worker that died quietly): asked again
+        if (this.key !== key && !this.sent) {
+            if (this.worker) {
+                const job = make();
+                job.id = ++this.jobs; job.key = key; job.at = now;
+                this.sent = job;
+                this.worker.postMessage(job, job.groups.map(gr => gr.pts.buffer));
+            } else if (!moving || now - this.at >= MOVING_MS || this.key === null) {
+                const job = make();
+                job.key = key; this.at = now;
+                if (this.local) {
+                    const c = this.local;
+                    if (c.width !== job.w || c.height !== job.h) { c.width = job.w; c.height = job.h; }
+                    paintEdges(c.getContext('2d'), job);
+                    this.show(job, c.transferToImageBitmap());
+                } else {
+                    const c = this.canvas;
+                    if (c.width !== job.w || c.height !== job.h) { c.width = job.w; c.height = job.h; }
+                    paintEdges(this.ctx, job);
+                    this.show(job, null);
+                }
+            }
+        }
+        this.place();
+        return this.key !== key;
+    }
+    stop() { if (this.worker) this.worker.terminate(); this.worker = null; }
+}
+
+// paints the graph; true while something animates (a paper sprouting, a citation drawing in, one being read,
+// the citations' layer catching up with the view). E is the citations' EdgeLayer
+const drawGraph = (cv, E, g, v, L, page) => {
     const dpr = window.devicePixelRatio || 1;
     const w = cv.clientWidth, h = cv.clientHeight;
     if (!w || !h) return false;
@@ -376,33 +476,22 @@ const drawGraph = (cv, g, v, L, page) => {
     ctx.fillStyle = C.text; ctx.globalAlpha = 0.025;
     g.years.forEach((y, i) => { if (i % 2) ctx.fillRect(g.yearX(y) - g.yearW.get(y) / 2, y0, g.yearW.get(y), y1 - y0); });
 
-    // citations: one path per look, dimmed ones below, the traced lineage on top. they cost the most to
-    // paint (thousands of curves), so they live on a layer of their own that is painted again only when
-    // something changed, and at most every few frames on big graphs (then shifted and scaled meanwhile:
-    // panning and zooming move a picture, and the papers on top are always exact); see edgeLayer
-    const E = cv._edges || (cv._edges = { canvas: document.createElement('canvas'), key: null, at: -1e9, cost: 0, view: null });
-    const key = [cv.width, cv.height, v.x, v.y, k, g.version, L.version, g.edges.size, now - (g.edgesAt || 0) < FRESH].join('|');
-    let stale = E.key !== key;
-    const t0 = performance.now();
-    const fresh = stale && (E.cost < 6 || t0 - E.at >= 3 * E.cost || E.key === null);
-    if (fresh) {
-        edgeLayer(E.canvas, cv.width, cv.height, dpr, g, v, L, C, now);
-        E.at = t0; E.key = key; E.view = { ...v };
-        stale = false;
+    // citations: one path per look, dimmed ones below, the traced lineage on top, on a canvas of their own
+    // under this one (EdgeLayer: painted by a worker, moved with the view meanwhile); the papers on top
+    // are always exact. (they used to be painted here, and copied onto this canvas every frame: zoomed
+    // in, that dropped frames)
+    const viewKey = [v.x, v.y, k].join('|');
+    if (viewKey !== E.viewKey) { E.viewKey = viewKey; E.movedAt = now; }
+    const key = [cv.width, cv.height, viewKey, C.past, g.version, L.version, g.edges.size, now - (g.edgesAt || 0) < FRESH].join('|');
+    if (E.update(key, { x: v.x, y: v.y, k }, now - E.movedAt < MOVING_MS, () => edgeJob(cv.width, cv.height, dpr, g, v, L, C, now))) {
+        animating = true; // painted again until the layer has caught up
     }
-    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1;
-    const sc = k / E.view.k;
-    ctx.drawImage(E.canvas, (v.x - E.view.x * sc) * dpr, (v.y - E.view.y * sc) * dpr, E.canvas.width * sc, E.canvas.height * sc);
-    // what the layer cost, its painting included (the browser paints it only when it is drawn here)
-    if (fresh) E.cost = performance.now() - t0;
-    ctx.setTransform(dpr * k, 0, 0, dpr * k, dpr * v.x, dpr * v.y);
-    if (stale) animating = true; // painted again until the layer has caught up
     for (const [ia, ib, born] of g.edges.values()) { // new ones fade in, painted every frame meanwhile
         if (now - born >= FRESH) continue;
         const a = g.nodes.get(ia), b = g.nodes.get(ib);
         if (!a || !b) continue;
         animating = true;
-        edgeLook(ctx, C, ...edgeState(L, ia, ib), (now - born) / FRESH);
+        edgeLook(ctx, C, ...edgeState(L, ia, ib), (now - born) / FRESH, k);
         ctx.beginPath(); curve(ctx, a, b); ctx.stroke();
     }
 
@@ -433,7 +522,7 @@ const drawGraph = (cv, g, v, L, page) => {
                 fill = C.surface; lw = 2.2; stroke = n.state === 'failed' ? C.other : sideColor(sd);
             } else { fill = sideColor(sd); if (sd === 'center') lw = 3; }
             if (n.id === L.selected) { stroke = C.text; lw = 3; }
-            const glow = sd === 'center' && n.state !== 'new';
+            const glow = sd === 'center' && n.state !== 'new' && !n.ghost;
             const key = [pass, fill, fa, stroke, lw, dash, alpha, glow].join('|');
             if (!batches.has(key)) batches.set(key, { fill, fa, stroke, lw, dash, alpha, glow, list: [] });
             batches.get(key).list.push([n, r]);
@@ -441,11 +530,19 @@ const drawGraph = (cv, g, v, L, page) => {
             if (n.state === 'queued') { rings.push([n, r + 4, C.link, 2.5, alpha, 'scan']); animating = true; }
         }
         for (const b of batches.values()) {
+            // a glow around the center (on a tag's graph, the tag's papers): two soft rings, not a shadow
+            // blur, which cost a blur pass over every glowing dot's area each frame (big when zoomed in)
+            if (b.glow) {
+                ctx.strokeStyle = C.accent;
+                for (const [w, a] of [[9, 0.12], [5, 0.2]]) {
+                    ctx.beginPath();
+                    for (const [n, r] of b.list) { ctx.moveTo(n.x + r + 1.5 / k, n.y); ctx.arc(n.x, n.y, r + 1.5 / k, 0, 2 * Math.PI); }
+                    ctx.globalAlpha = b.alpha * a; ctx.lineWidth = w / k; ctx.stroke();
+                }
+            }
             ctx.beginPath();
             for (const [n, r] of b.list) { ctx.moveTo(n.x + r, n.y); ctx.arc(n.x, n.y, r, 0, 2 * Math.PI); }
-            if (b.glow) { ctx.shadowColor = C.accent; ctx.shadowBlur = 6 * dpr; }
             ctx.globalAlpha = b.alpha * b.fa; ctx.fillStyle = b.fill; ctx.fill();
-            ctx.shadowBlur = 0;
             ctx.globalAlpha = b.alpha; ctx.strokeStyle = b.stroke; ctx.lineWidth = b.lw;
             ctx.setLineDash(b.dash ? [3, 2] : []); ctx.stroke();
         }
@@ -476,7 +573,7 @@ const drawGraph = (cv, g, v, L, page) => {
         if (sx < -200 || sx > w + 200 || sy < -50 || sy > h + 50) continue;
         const text = L.label(n);
         ctx.font = (id === L.pid ? '700 ' : '500 ') + '12px ' + family;
-        const bw = ctx.measureText(text).width + 6; // measured: an estimate let labels overlap
+        const bw = textWidth(ctx, text) + 6; // measured: an estimate let labels overlap
         const lx = Math.max(bw / 2 + 2, Math.min(w - bw / 2 - 2, sx)); // kept inside the canvas
         const ty = sy - nodeR(n, L, grow) * k - 6;
         const box = [lx - bw / 2, ty - 12, lx + bw / 2, ty + 3];
@@ -626,6 +723,9 @@ export const GraphPage = () => {
     const gRef = useRef(null);
     const pageRef = useRef(null);
     const cvRef = useRef(null); // the canvas the graph is painted on
+    const edgesRef = useRef(null); // the citations' canvas, under it
+    const edgeLayer = useRef(null); // and what paints it
+    useEffect(() => () => edgeLayer.current && edgeLayer.current.stop(), []);
     const look = useRef(null); // what the last render decided (lit, labeled, selected, ...), for painting
     const [, setFrame] = useState(0);
     const [res, setRes] = useState(null); // the first answer: the center, the queue, whether reading is on
@@ -665,7 +765,12 @@ export const GraphPage = () => {
     const pendingPaint = useRef(false);
     const paint = () => {
         const cv = cvRef.current, g = gRef.current;
-        if (cv && g && look.current && drawGraph(cv, g, view.current, look.current, pageRef.current)) paintSoon();
+        if (!cv || !g || !look.current || !edgesRef.current) return;
+        if (!edgeLayer.current || edgeLayer.current.canvas !== edgesRef.current) {
+            if (edgeLayer.current) edgeLayer.current.stop();
+            edgeLayer.current = new EdgeLayer(edgesRef.current);
+        }
+        if (drawGraph(cv, edgeLayer.current, g, view.current, look.current, pageRef.current)) paintSoon();
     };
     const paintSoon = () => {
         if (pendingPaint.current) return;
@@ -1018,6 +1123,7 @@ export const GraphPage = () => {
         <div class="graph-wrap">
             <div class="graph-canvas" ref=${boxRef}>
                 ${!res ? html`<div class="graph-loading muted">Gathering citations…</div>` : null}
+                <canvas ref=${edgesRef} class="graph-edges" aria-hidden="true" />
                 <canvas ref=${cvRef} class="graph-cv" onPointerDown=${down} onPointerMove=${move} onPointerUp=${up} onPointerCancel=${up}
                     onPointerLeave=${() => { if (!drag.current) setHover(null); }}
                     role="img" aria-label=${'citation graph: ' + nodes.length + ' papers, ' + (g ? g.edges.size : 0) + ' citations; the lists beside it name them'} />

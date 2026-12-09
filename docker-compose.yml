@@ -33,6 +33,10 @@ x-common: &common
     # arXiv's HTML pages and PDFs, one request per ENRICH_PAUSE seconds (enrich_daemon.py in the
     # updater). off by default; the web service only needs to know, for the graph's "analyze"
     ENRICH_ENABLED: ${ENRICH_ENABLED:-0}
+    # papers added by OpenReview link: its API needs an account (anonymous requests get a bot check).
+    # unset, such links say the server can't fetch them
+    OPENREVIEW_USERNAME: ${OPENREVIEW_USERNAME:-}
+    OPENREVIEW_PASSWORD: ${OPENREVIEW_PASSWORD:-}
 
 services:
   arxiv_resanity_web:

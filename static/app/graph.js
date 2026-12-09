@@ -569,7 +569,7 @@ const OpenPaper = () => {
         }).catch(er => { setErr(er.message); setMatches(null); }).finally(() => setBusy(false));
     };
     return html`<form class="graph-open" onSubmit=${submit} title="open the citation graph of another paper: its id, a link to it, or words of its title">
-        <input name="paper" type="text" placeholder="Another paper: title, id or link" aria-label="title words, id or link of another paper (arXiv, ACL Anthology, PMLR, JMLR, CVF, NeurIPS, ISCA)"
+        <input name="paper" type="text" placeholder="Another paper: title, id or link" aria-label="title words, id or link of another paper (arXiv, ACL Anthology, PMLR, JMLR, CVF, NeurIPS, ISCA, OpenReview)"
             autocomplete="off" spellcheck=${false} onInput=${() => matches && setMatches(null)}
             onKeyDown=${e => { if (e.key === 'Escape') setMatches(null); }} />
         <button class="btn btn-small" type="submit" disabled=${busy}>${busy ? 'Looking…' : 'Open graph'}</button>
@@ -712,7 +712,7 @@ export const GraphPage = () => {
             const n = g && gRef.current === g && g.nodes.get(id);
             if (!n) return;
             if (r.same_as) { // on arXiv too: kept and read there, so this node stays as it is
-                setActionError('This paper is on arXiv too, as ' + r.same_as + ': its references are read there. Open its graph with “Start from here” on that paper, or the box at the top.');
+                setActionError('This paper is here already, as ' + r.same_as + ': its references are read there. Open its graph with “Start from here” on that paper, or the box at the top.');
                 return;
             }
             n.state = r.state;

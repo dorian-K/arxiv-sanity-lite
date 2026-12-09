@@ -1190,3 +1190,120 @@ def test_pages_rank_with_the_rough_pass_like_without(client, corpus, monkeypatch
     assert page() == plain and calls == []  # trained now: the fit's shortlist is taken over
     # a model from memory: its own shortlist (about 60: the rough pass keeps ties at its cut)
     assert page(fresh_model=False) == plain and len(calls) == 1 and 60 <= len(calls[0]) <= 66
+
+
+def test_papers_from_openreview(client, corpus, monkeypatch):
+    """links to OpenReview, its API with the server's account, and the same paper kept once across sites"""
+    import contextlib
+    import io
+    import json
+    import urllib.error
+    import urllib.request
+
+    from aslite import db, refs, sources
+
+    o = sources.OPENREVIEW
+    for link in [
+        'https://openreview.net/forum?id=nZeVKeeFYf9',
+        'openreview.net/forum?id=nZeVKeeFYf9&noteId=abcdefgh',
+        'https://openreview.net/pdf?id=nZeVKeeFYf9',
+        'https://openreview.net/attachment?name=pdf&id=nZeVKeeFYf9',
+    ]:
+        assert sources.find_paper_id(link) == 'openreview:nZeVKeeFYf9', link
+    pid = 'openreview:nZeVKeeFYf9'
+    assert sources.is_paper_id(pid) and sources.source_of(pid) is o and '/' not in pid
+    assert sources.links(pid)['url'] == 'https://openreview.net/forum?id=nZeVKeeFYf9'
+    assert o.download_url(pid) == 'https://api2.openreview.net/pdf?id=nZeVKeeFYf9'
+
+    # without the server's account: said so, and nothing is requested
+    monkeypatch.delenv('OPENREVIEW_USERNAME', raising=False)
+    login(client)
+    got = client.post('/import', data={'text': 'https://openreview.net/forum?id=nZeVKeeFYf9', 'tag': 'or'}).get_json()
+    assert got['results'][0]['status'] == o.unavailable() and 'account' in o.unavailable()
+    assert o.headers(o.download_url(pid)) == {}
+
+    # with it: logged in once (again after a 401), API 2 first, then API 1 for older venues
+    monkeypatch.setenv('OPENREVIEW_USERNAME', 'bot@example.org')
+    monkeypatch.setenv('OPENREVIEW_PASSWORD', 'pw')
+    monkeypatch.setattr(sources.OpenReview, '_token', None)
+    v2 = {
+        'id': 'nZeVKeeFYf9',
+        'forum': 'nZeVKeeFYf9',
+        'pdate': 1643673600000,  # Feb 1 2022
+        'license': 'CC BY 4.0',
+        'content': {
+            'title': {'value': 'LoRA:  Low-Rank Adaptation'},
+            'authors': {'value': ['Edward Hu', 'Yelong Shen']},
+            'abstract': {'value': 'We adapt.'},
+            'venue': {'value': 'ICLR 2022 poster'},
+            'venueid': {'value': 'ICLR.cc/2022/Conference'},
+        },
+    }
+    v1 = {
+        'id': 'OldPaper01',
+        'forum': 'OldPaper01',
+        'cdate': 1525132800000,
+        'content': {'title': 'Old one', 'authors': ['A B']},
+    }
+    calls = []
+
+    def fake_urlopen(req, timeout=None):
+        url = req.full_url
+        calls.append((url, req.get_header('Authorization')))
+        if url.endswith('/login'):
+            return io.BytesIO(json.dumps({'token': 'tok%d' % len(calls)}).encode())
+        if len([c for c in calls if 'id=nZeVKeeFYf9' in c[0]]) == 1:
+            raise urllib.error.HTTPError(url, 401, 'expired', {}, None)
+        if url.startswith('https://api2.') and 'nZeVKeeFYf9' in url:
+            return io.BytesIO(json.dumps({'notes': [v2]}).encode())
+        if url.startswith('https://api.') and 'OldPaper01' in url:
+            return io.BytesIO(json.dumps({'notes': [v1]}).encode())
+        return io.BytesIO(b'{"notes": []}')
+
+    monkeypatch.setattr(urllib.request, 'urlopen', fake_urlopen)
+    found = o.fetch([pid, 'openreview:OldPaper01', 'openreview:Missing001'])
+    assert list(found) == [pid, 'openreview:OldPaper01']
+    assert [u.split('?')[0] for u, _ in calls[:4]] == [
+        'https://api2.openreview.net/login',
+        'https://api2.openreview.net/notes',
+        'https://api2.openreview.net/login',
+        'https://api2.openreview.net/notes',
+    ]
+    assert calls[3][1] == 'Bearer tok3'
+    p = found[pid]
+    assert (p['title'], p['summary'], p['_time_str'], p['arxiv_journal_ref']) == (
+        'LoRA: Low-Rank Adaptation',
+        'We adapt.',
+        'Feb 01 2022',
+        'ICLR 2022 poster',
+    )
+    assert [a['name'] for a in p['authors']] == ['Edward Hu', 'Yelong Shen'] and o.license(pid) == 'by/4.0'
+    assert found['openreview:OldPaper01']['title'] == 'Old one' and o.license('openreview:OldPaper01') == ''
+    # a rejected one isn't shown as published
+    rejected = o.paper(dict(v2, content=dict(v2['content'], venue={'value': 'Submitted to ICLR 2022'})))
+    assert (rejected['arxiv_journal_ref'], rejected['arxiv_comment']) == ('', 'Submitted to ICLR 2022')
+    assert o.paper(dict(v2, id='review123', forum='nZeVKeeFYf9')) is None  # a review, not a paper
+
+    # here already from the NeurIPS proceedings: kept once, as that one, without asking arXiv
+    nips = 'neurips:2023.3f5ee243547dee91fbd053c1c4a845aa-Conference'
+    base = corpus[sorted(corpus)[0]]
+    with db.get_papers_db() as pdb:
+        pdb.upsert([dict(base, _id=nips, _idv=nips + 'v1', title='LoRA: low-rank adaptation', authors=p['authors'])])
+    monkeypatch.setattr(o, 'slot', lambda: contextlib.nullcontext())
+    searched = []
+    monkeypatch.setattr(sources.ARXIV, 'by_title', lambda t, same: searched.append(t))
+    got = client.post('/import', data={'text': 'https://openreview.net/forum?id=nZeVKeeFYf9', 'tag': 'or'}).get_json()
+    assert (got['results'][0]['pid'], got['results'][0]['status']) == (
+        nips,
+        f'on NeurIPS Proceedings too ({nips}), already here',
+    )
+    assert pid not in db.get_papers_db() and searched == [] and db.get_tags('alice')['or'] == {nips}
+
+    # both copies here (from before): OpenReview's goes into the proceedings' one, with its saves
+    with db.get_papers_db() as pdb:
+        pdb.upsert([p])
+    client.post(f'/add/{pid}/or2')
+    with db.get_papers_db() as pdb, db.get_refs_db() as rdb:
+        assert refs.merge_twins(pdb, rdb) == [(pid, nips)]
+        assert pid not in pdb and refs.merge_twins(pdb, rdb) == []
+    assert db.get_tags('alice')['or2'] == {nips}

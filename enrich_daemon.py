@@ -97,7 +97,8 @@ class Fetcher:
             return self._get(url, max_bytes, timeout)
 
     def _get(self, url, max_bytes, timeout):
-        req = urllib.request.Request(url, headers={'User-Agent': USER_AGENT})
+        src = sources.source_of_url(url)  # a site's API wants its token (OpenReview)
+        req = urllib.request.Request(url, headers={'User-Agent': USER_AGENT, **(src.headers(url) if src else {})})
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 body = r.read(max_bytes + 1)
@@ -205,9 +206,9 @@ def get_pdf(pid, fetch):
         return pdf
     src = sources.source_of(pid)
     allowed = getattr(src, 'allowed', None)  # the proceedings sites' robots.txt (arXiv's PDFs are allowed)
-    if allowed and not allowed(src.pdf_url(pid)):
+    if src.unavailable() or allowed and not allowed(src.download_url(pid)):
         return b''
-    url, pdf = fetch.get(src.pdf_url(pid), MAX_PDF)
+    url, pdf = fetch.get(src.download_url(pid), MAX_PDF)
     if not (url and pdf.startswith(b'%PDF')):
         return b''
     if pid in db.offline_pids():
@@ -224,10 +225,10 @@ def fetch_pdfs(fetch, limit=5):
     todo = db.pdfs_wanted()[:limit]
     for pid in todo:
         src = sources.source_of(pid)
-        url = src.pdf_url(pid)
+        url = src.download_url(pid)
         try:
             allowed = getattr(src, 'allowed', None)  # the proceedings sites' robots.txt
-            if allowed and not allowed(url):
+            if src.unavailable() or allowed and not allowed(url):
                 db.pdf_failed(pid, 'blocked')
                 continue
             final, body = fetch.get(url, MAX_PDF)

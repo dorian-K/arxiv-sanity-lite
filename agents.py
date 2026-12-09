@@ -559,14 +559,14 @@ def save_papers(ids, tag):
             if asked in later:
                 continue
             p = twins.get(asked, asked)  # on arXiv too: saved as the arXiv paper
-            twin = f'on arXiv too, as {p}: ' if p != asked else ''
+            twin = f'on {source_of(p).label} too, as {p}: ' if p != asked else ''
             if p in have or p in fetched:
                 db.tag_paper(g.user, p, tag)
                 status[asked] = twin + ('saved' if p in have else f'fetched from {source_of(p).label} and saved')
             elif p in over:
                 status[asked] = twin + 'over the daily fetch limit, try tomorrow'
             elif p in failed:
-                status[asked] = twin + f'{source_of(p).label} could not be reached, try later'
+                status[asked] = twin + site.not_reached(p)
             else:
                 status[asked] = f'not found on {source_of(p).label}'
     site.prefit_later(g.user, tag, 'all')

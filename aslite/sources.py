@@ -1,8 +1,10 @@
 """
 Where papers come from. arXiv is the site's source: arxiv_daemon.py, the bulk importers and the
 snapshot fill papers.sqlite from it. Other sources (the ACL Anthology, PMLR, JMLR, the CVF's open
-access proceedings, NeurIPS's proceedings, the ISCA Archive) only ever add single papers someone asks for: a user's
-/import, the graph's open box, a cited paper clicked on the graph. We never crawl them.
+access proceedings, NeurIPS's proceedings, the ISCA Archive, OpenReview) only ever add single papers someone asks
+for: a user's /import, the graph's open box, a cited paper clicked on the graph. We never crawl them. (OpenReview
+is the one a regular fetch of new submissions may come to some day: its API client, OpenReview.api and .paper,
+is what such a job would call. It isn't written, and starting it is the user's decision, see CLAUDE.md.)
 
 Everything that depends on where a paper lives goes through the Source of its id: what its ids
 look like, finding one in a link, its pages (abstract, pdf, html), its year, fetching its metadata
@@ -18,9 +20,12 @@ one parser (CitationPage) reads them all; a new site of that kind is a small sub
 
 import calendar
 import html as htmllib
+import json
+import os
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import urllib.robotparser
 from datetime import datetime, timezone
@@ -73,6 +78,18 @@ class Source:
     def license(self, pid):
         """its license code (aslite/thumbs.py; '' = none that allows a thumbnail), or None if only its abstract page says"""
         return ''
+
+    def unavailable(self):
+        """why this server can't fetch this source's papers ('' if it can): shown to whoever asks for one"""
+        return ''
+
+    def download_url(self, pid):
+        """where the server downloads the PDF from (the enrich daemon); people get pdf_url"""
+        return self.pdf_url(pid)
+
+    def headers(self, url):
+        """extra request headers for a url on this source's site (an API token)"""
+        return {}
 
     def slot(self):
         """the turn to send one request to this source (db.host_slot)"""
@@ -472,8 +489,165 @@ class Isca(CitationPage):
         return int(self._parts(pid)[0].rsplit('_', 1)[1])
 
 
+OPENREVIEW_LICENSE = re.compile(r'CC[\s-]*BY((?:-(?:NC|SA|ND))*)[\s-]*(\d\.\d)', re.I)
+
+
+class OpenReview(Source):
+    """
+    OpenReview (openreview:<forum id>, e.g. openreview:nZeVKeeFYf9): ICLR, NeurIPS's and ICML's reviewing,
+    TMLR, many workshops. Its site and API answer anonymous requests with a bot check only, and its docs
+    say the API needs an account: so the server logs in with one (OPENREVIEW_USERNAME/OPENREVIEW_PASSWORD
+    in the environment), and without it says so instead of fetching. API 2 (2023 on), then API 1 (the
+    older venues). Papers keep their per-paper license (OpenReview's own default is none, the authors'),
+    rejected and withdrawn ones are kept as what they are (the venue in the comment, not as published)
+    """
+
+    name, label, host, pause = 'openreview', 'OpenReview', 'openreview.net', 5
+    venue_note = 'from OpenReview'
+    category = 'cs.LG'
+    id_re = re.compile(r'openreview:[A-Za-z0-9_-]{5,24}')
+    API = ('https://api2.openreview.net', 'https://api.openreview.net')
+
+    def find_link(self, text):
+        m = re.search(r'openreview\.net/(?:forum|pdf|attachment)/?\?(?:[^\s#]*?&)?id=([A-Za-z0-9_-]{5,24})', text or '')
+        return f'openreview:{m.group(1)}' if m else None
+
+    def abs_url(self, pid):
+        return f'https://openreview.net/forum?id={pid[len("openreview:") :]}'
+
+    def pdf_url(self, pid):
+        return f'https://openreview.net/pdf?id={pid[len("openreview:") :]}'
+
+    def download_url(self, pid):
+        return f'{self.API[0]}/pdf?id={pid[len("openreview:") :]}'
+
+    def unavailable(self):
+        if os.environ.get('OPENREVIEW_USERNAME') and os.environ.get('OPENREVIEW_PASSWORD'):
+            return ''
+        return (
+            "this server can't fetch OpenReview papers (it needs an OpenReview account, which its admin hasn't set up)"
+        )
+
+    _token = None
+
+    def token(self, again=False):
+        """the API token of the server's account, logged in once per process (again: the old one expired)"""
+        if self._token is None or again:
+            body = json.dumps({'id': os.environ['OPENREVIEW_USERNAME'], 'password': os.environ['OPENREVIEW_PASSWORD']})
+            req = urllib.request.Request(
+                self.API[0] + '/login',
+                data=body.encode(),
+                headers={'User-Agent': USER_AGENT, 'Content-Type': 'application/json'},
+            )
+            with urllib.request.urlopen(req, timeout=60) as r:
+                OpenReview._token = json.load(r)['token']
+        return self._token
+
+    def headers(self, url):
+        if self.unavailable() or not url.startswith(self.API):
+            return {}
+        return {'Authorization': 'Bearer ' + self.token()}
+
+    def api(self, base, path, params):
+        """GET from the API (one request, inside the caller's slot), logged in; a 429 raises, as any error"""
+        url = base + path + '?' + urllib.parse.urlencode(params)
+        for again in (False, True):
+            req = urllib.request.Request(url, headers={'User-Agent': USER_AGENT, **self.headers(url)})
+            try:
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    return json.load(r)
+            except urllib.error.HTTPError as e:
+                if e.code == 401 and not again:
+                    self.token(again=True)
+                    continue
+                raise
+        return None
+
+    def fetch(self, pids):
+        if self.unavailable():
+            raise RuntimeError(self.unavailable())
+        out = {}
+        for pid in pids:
+            fid = pid[len('openreview:') :]
+            for base in self.API:  # API 2 knows the venues since 2023, API 1 the older ones
+                try:
+                    notes = self.api(base, '/notes', {'id': fid}).get('notes') or []
+                except urllib.error.HTTPError as e:
+                    if e.code in (400, 403, 404):  # not a note there (or not public)
+                        continue
+                    raise
+                paper = self.paper(notes[0], base is self.API[1]) if notes else None
+                if paper:
+                    out[pid] = paper
+                    break
+        return out
+
+    @staticmethod
+    def _value(content, key, v1):
+        v = content.get(key)
+        return v if v1 or not isinstance(v, dict) else v.get('value')
+
+    def paper(self, note, v1=False):
+        """the paper dict of an API note (shaped like arXiv's, see db._paper_to_row), or None if it isn't a paper"""
+        c = note.get('content') or {}
+        val = lambda k: self._value(c, k, v1)  # noqa: E731
+        title = ' '.join((val('title') or '').split())
+        if not title or note.get('id') != note.get('forum', note.get('id')):  # a review or comment, not a submission
+            return None
+        ms = note.get('pdate') or note.get('odate') or note.get('cdate') or note.get('tcdate') or 0
+        when = datetime.fromtimestamp(ms / 1000, tz=timezone.utc)
+        venue = ' '.join((val('venue') or '').split())
+        venueid = val('venueid') or ''
+        # accepted: the venue as published ("ICLR 2024 poster"); else said in the comment, which venue()
+        # doesn't take for a publication ("Submitted to ICLR 2024", rejected, withdrawn)
+        accepted = venue and not re.search(r'submitted|withdrawn|rejected|desk', venue + ' ' + venueid, re.I)
+        pid = 'openreview:' + note['id']
+        lic = OPENREVIEW_LICENSE.search(note.get('license') or '')
+        code = ('by' + lic.group(1).lower() + '/' + lic.group(2)) if lic else ''
+        if re.search(r'\bCC0\b', note.get('license') or ''):
+            code = 'zero/1.0'
+        self._remember_license(pid, code)
+        return {
+            '_id': pid,
+            '_idv': f'{pid}v1',
+            '_version': 1,
+            '_time': int(ms // 1000),
+            '_time_str': when.strftime('%b %d %Y'),
+            'published': when.strftime('%Y-%m-%dT%H:%M:%SZ'),
+            'title': title,
+            'summary': ' '.join((val('abstract') or val('TL;DR') or '').split()),
+            'authors': [{'name': a} for a in val('authors') or []],
+            'tags': [{'term': self.category}],
+            'arxiv_comment': '' if accepted else venue,
+            'arxiv_journal_ref': venue if accepted else '',
+        }
+
+    @staticmethod
+    def _remember_license(pid, code):
+        """kept with the papers' licenses (refs.sqlite), since only the API's answer says it"""
+        try:
+            from aslite import db
+
+            with db.get_refs_db() as rdb:
+                rdb.put_licenses([(pid, code)])
+        except Exception as e:  # only thumbnails depend on it: none then
+            print("license of %s: %s" % (pid, e))
+
+    def license(self, pid):
+        try:
+            from aslite import db
+
+            with db.get_refs_db() as rdb:
+                return rdb.license_of(pid) or ''
+        except Exception:
+            return ''
+
+
 ARXIV, ACL, PMLR, JMLR, CVF, NEURIPS, ISCA = ArXiv(), Acl(), Pmlr(), Jmlr(), Cvf(), NeurIps(), Isca()
-SOURCES = (ARXIV, ACL, PMLR, JMLR, CVF, NEURIPS, ISCA)
+OPENREVIEW = OpenReview()
+# the order says which copy stays of a paper on two sites other than arXiv (refs.merge_twins): the
+# proceedings (the final version) before OpenReview
+SOURCES = (ARXIV, ACL, PMLR, JMLR, CVF, NEURIPS, ISCA, OPENREVIEW)
 OTHERS = SOURCES[1:]
 
 

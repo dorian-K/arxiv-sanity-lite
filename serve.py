@@ -36,7 +36,7 @@ from werkzeug.security import generate_password_hash, check_password_hash
 
 from aslite import db, digest, mail, metrics, summary, thumbs
 from aslite.spell import Speller
-from aslite.refs import arxiv_twin, may_reread, same_paper
+from aslite.refs import arxiv_twin, may_reread, same_paper, twin_here
 from aslite.db import get_papers_db, get_secret_key, load_features, features_exist, PAPERS_DB_FILE
 from aslite.arxiv import OLD_ARXIV_ID_RE, categories_text
 from aslite import sources
@@ -2472,7 +2472,9 @@ def graph_analyze():
         if pid in twins:  # on arXiv too: its references are read there, under the arXiv id
             twin = twins[pid]
             if twin not in get_papers():
-                return {'error': f"It is on arXiv too ({twin}), which could not be fetched now. Try again later."}, 503
+                return {
+                    'error': f"It is on {source_of(twin).label} too ({twin}), which could not be fetched now. Try again later."
+                }, 503
             st = rdb.status_of([twin]).get(twin)
             if not (st and st[0] == 'ok' and not may_reread(st)) and twin not in rdb.requested():
                 rdb.request(twin)
@@ -2482,7 +2484,7 @@ def graph_analyze():
             if pid in over:
                 return {'error': "Over today's limit of papers fetched from other sites. Try again tomorrow."}, 429
             if pid in failed:
-                return {'error': f'{where[0].upper() + where[1:]} could not be reached. Try again later.'}, 503
+                return {'error': not_reached(pid).capitalize() + '.'}, 503
             return {'error': f"{where[0].upper() + where[1:]} doesn't know this paper."}, 404
     rdb.request(pid)
     return {'state': 'queued'}
@@ -3006,6 +3008,9 @@ def fetch_missing(wanted):
     budget -= len(to_fetch) - len(arxiv_ids)  # what the other sites take; arXiv's (and the twins) below
     for src in sources.OTHERS:
         mine = [p for p in to_fetch if source_of(p) is src]
+        if mine and src.unavailable():  # not set up on this server (OpenReview's account): no request
+            failed |= set(mine)
+            continue
         for batch in (mine[i : i + src.batch] for i in range(0, len(mine), src.batch)):
             found = fetch(src, batch)
             if found is None:
@@ -3013,6 +3018,13 @@ def fetch_missing(wanted):
                 continue
             for pid, paper in found.items():
                 twin = arxiv_twin(pdb, _refs_db(), paper)
+                # here already from another site (OpenReview and the proceedings): kept once, as that one,
+                # which was checked against arXiv when it came
+                other = twin_here(pdb, _refs_db(), paper) if twin is None else None
+                if other is not None:
+                    twins[pid] = other
+                    have.add(other)
+                    continue
                 if twin is None and budget > 0:  # no titles table, or a paper newer than it: ask arXiv itself
                     budget -= 1
                     on_arxiv = search_arxiv(paper, pid)
@@ -3050,6 +3062,12 @@ def fetch_missing(wanted):
     if fetched:
         db.request_compute()
     return have, fetched, over, failed, twins
+
+
+def not_reached(pid):
+    """why a paper of `failed` (fetch_missing) wasn't fetched, for people"""
+    src = source_of(pid)
+    return src.unavailable() or f'{src.label} could not be reached, try again later'
 
 
 def search_arxiv(paper, pid):
@@ -3134,7 +3152,7 @@ def _import_results(results, have, fetched, over, failed, twins, tag):
             continue
         asked = r[1]
         pid = r[1] = twins.get(asked, asked)  # on arXiv too: the arXiv paper is the one we keep
-        twin = f'on arXiv too ({pid}), ' if pid != asked else ''
+        twin = f'on {source_of(pid).label} too ({pid}), ' if pid != asked else ''
         if pid in have:
             r[2] = twin + 'already here'
         elif pid in fetched:
@@ -3142,7 +3160,7 @@ def _import_results(results, have, fetched, over, failed, twins, tag):
         elif pid in over:
             r[2] = twin + 'over the daily fetch limit, try again tomorrow'
         elif pid in failed:
-            r[2] = twin + f'{source_of(pid).label} could not be reached, try again later'
+            r[2] = twin + not_reached(pid)
         else:
             r[2] = f'not found on {source_of(pid).label}'
             r[1] = None

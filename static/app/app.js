@@ -42,7 +42,7 @@ const trackHeight = header => {
 const LOCKED = [
     ['to read', 'To read: the papers you saved and haven\'t marked as read yet, across all your tags.'],
     ['digest', 'Digest: every week, the best new papers for each of your tags, by email if you like, with one-click votes.'],
-    ['add', 'Add: save papers to a tag by their link (arXiv, ACL Anthology, PMLR, CVF, NeurIPS, …), many at once.'],
+    ['add', 'Add: save papers to a tag by their link (arXiv, ACL Anthology, PMLR, CVF, NeurIPS, OpenReview, …), many at once.'],
     ['✈ offline', 'Offline: keep your papers and their PDFs on this device, to read without a network (on a plane).'],
 ];
 const Locked = ({ label, text }) => html`

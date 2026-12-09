@@ -189,9 +189,10 @@ class Matcher:
     def __init__(self, pdb, rdb):
         self.pdb, self.rdb = pdb, rdb
 
-    def _ours_by_title(self, title, min_words=3, arxiv_only=False):
+    def _ours_by_title(self, title, min_words=3, arxiv_only=False, but=None):
         """our paper with exactly this title: a phrase query on the title column, shortest first
-        (arxiv_only: only an arXiv paper, for finding another site's paper's twin: else it finds itself)"""
+        (arxiv_only: only an arXiv paper, for finding another site's paper's twin: else it finds itself;
+        but: never this id)"""
         words = norm(title).split()
         if len(words) < min_words:
             return None
@@ -202,7 +203,12 @@ class Matcher:
             (q,),
         ).fetchall()
         return next(
-            (pid for pid, t in rows if norm(t) == ' '.join(words) and (not arxiv_only or ARXIV.owns(pid))), None
+            (
+                pid
+                for pid, t in rows
+                if norm(t) == ' '.join(words) and (not arxiv_only or ARXIV.owns(pid)) and pid != but
+            ),
+            None,
         )
 
     def _ours_in_text(self, raw):
@@ -275,6 +281,19 @@ def arxiv_twin(pdb, rdb, paper):
     return pid if known and same_paper(known, title, authors) else None
 
 
+def twin_here(pdb, rdb, paper):
+    """the id of a paper of another site (not arXiv) stored here already that is this one (same_paper), or None:
+    the same paper from two proceedings sites, or OpenReview and the proceedings, is kept once"""
+    title = paper['title']
+    if not norm(title):
+        return None
+    pid = Matcher(pdb, rdb)._ours_by_title(title, min_words=1, but=paper['_id'])
+    if not pid or ARXIV.owns(pid):
+        return None
+    known = pdb.get_many([pid]).get(pid)
+    return pid if known and same_paper(known, title, paper.get('authors') or []) else None
+
+
 def merge_twins(pdb, rdb):
     """
     papers from other sites that are here on arXiv too (added before their arXiv version came, or
@@ -283,13 +302,32 @@ def merge_twins(pdb, rdb):
     """
     from aslite import db  # db links papers through sources, which this module uses too
 
+    from aslite.sources import SOURCES, source_of
+
     moved = []
+    rest = []
     for pid, _ in pdb.not_arxiv():
         twin = arxiv_twin(pdb, rdb, pdb[pid])
         if twin and twin in pdb:  # both here: a duplicate. (one only on arXiv is no duplicate yet)
             db.move_paper(pid, twin)
             rdb.move_paper(pid, twin)
             pdb.delete([pid])
+            moved.append((pid, twin))
+        else:
+            rest.append(pid)
+    # the same paper from two other sites (from before fetch_missing looked, or added at the same time):
+    # the copy of the site first in SOURCES stays (the proceedings before OpenReview)
+    rank = lambda p: (SOURCES.index(source_of(p)), p)  # noqa: E731
+    gone = set()
+    for pid in sorted(rest, key=rank, reverse=True):
+        if pid in gone:
+            continue
+        twin = twin_here(pdb, rdb, pdb[pid])
+        if twin and twin not in gone and rank(twin) < rank(pid):
+            db.move_paper(pid, twin)
+            rdb.move_paper(pid, twin)
+            pdb.delete([pid])
+            gone.add(pid)
             moved.append((pid, twin))
     return moved
 

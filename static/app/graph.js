@@ -29,7 +29,7 @@ export class Graph {
         this.root = root;
         // a random draw of its own, seeded by the graph's address: the same address lays out the same way
         this.random = seeded(seed);
-        this.spread = 1; // the spacing slider: every distance of the layout times this, the dots stay as big
+        this.spread = 1; // the spacing slider: every height of the layout times this (time keeps its width)
         this.nodes = new Map(); // id -> {id, title, ..., x, y, vx, vy, expanded, born}
         this.edges = new Map(); // 'a>b' -> [a, b, born]: a cites b
         this.alpha = 1;
@@ -69,12 +69,11 @@ export class Graph {
         this.alpha = Math.max(this.alpha, 0.5);
     }
 
-    // the spacing slider: everything moves apart (or together) at once, and settles from there
+    // the spacing slider: the papers move apart (or together) up and down at once, and settle from there
     setSpread(s) {
         const f = s / this.spread;
         this.spread = s;
-        for (const n of this.nodes.values()) { n.x *= f; n.y *= f; }
-        this.layoutYears();
+        for (const n of this.nodes.values()) n.y *= f;
         this.alpha = Math.max(this.alpha, 0.4);
     }
 
@@ -83,7 +82,7 @@ export class Graph {
         const count = new Map();
         for (const n of this.nodes.values()) if (n.year) count.set(n.year, (count.get(n.year) || 0) + 1);
         this.years = [...count.keys()].sort();
-        this.yearW = new Map(this.years.map(y => [y, YEAR_GAP * this.spread * Math.max(1, Math.sqrt(count.get(y) / 5))]));
+        this.yearW = new Map(this.years.map(y => [y, YEAR_GAP * Math.max(1, Math.sqrt(count.get(y) / 5))]));
         this.yearC = new Map();
         let x = 0;
         for (const y of this.years) { this.yearC.set(y, x + this.yearW.get(y) / 2); x += this.yearW.get(y); }
@@ -159,22 +158,24 @@ export class Graph {
         if (this.alpha < 0.005) return false;
         const ns = [...this.nodes.values()];
         const k = this.alpha;
-        const s = this.spread, reach = REACH * s, push = 700 * s * s; // the same layout, scaled
-        const rs = ns.map(n => (n.ghost ? 7 : radius(n.id, cited, n.id === this.root)) + 5 * s); // once, not per pair
-        // a cell is as wide as the furthest either force reaches (the push: 1.5 years sideways, 200 units)
-        const cell = Math.max(reach, 2 * Math.max(0, ...rs));
+        // the push works out as if heights were divided by the spacing, then puts them back: the same
+        // layout, stretched up and down (the slider; the dots stay as big)
+        const s = this.spread;
+        const rs = ns.map(n => (n.ghost ? 7 : radius(n.id, cited, n.id === this.root)) + 5); // once, not per pair
+        // a cell is as wide as the furthest either force reaches (the push: 1.5 years sideways, 200 units, taller when stretched)
+        const cell = Math.max(REACH * Math.max(1, s), 2 * Math.max(0, ...rs));
         nearPairs(ns, cell, (a, b) => {
             let dx = a.x - b.x;
-            if (Math.abs(dx) > 1.5 * YEAR_GAP * s) return;
+            if (Math.abs(dx) > 1.5 * YEAR_GAP) return;
             if (Math.abs(dx) < 0.5) dx = this.random() - 0.5;
-            let dy = a.y - b.y;
+            let dy = (a.y - b.y) / s;
             if (Math.abs(dy) < 0.5) dy = this.random() - 0.5;
             const d2 = dx * dx + dy * dy;
-            if (d2 > reach * reach) return;
-            const f = (push * k) / Math.max(d2, 30);
+            if (d2 > REACH * REACH) return;
+            const f = (700 * k) / Math.max(d2, 30);
             // twice as hard sideways: a crowded year spreads out along time rather than into a tall column
-            a.vx += 2 * dx * f; a.vy += dy * f;
-            b.vx -= 2 * dx * f; b.vy -= dy * f;
+            a.vx += 2 * dx * f; a.vy += dy * s * f;
+            b.vx -= 2 * dx * f; b.vy -= dy * s * f;
         });
         for (const [ia, ib] of this.edges.values()) {
             const a = this.nodes.get(ia), b = this.nodes.get(ib);
@@ -653,7 +654,9 @@ export const GraphPage = () => {
         const w = cv.clientWidth, h = cv.clientHeight;
         // a margin in screen pixels, for the dots' size and their labels (in graph units it shrank to
         // nothing when zoomed out, and the big dots at the edges were cut off)
-        const k = Math.min(1.6, (w - 160) / Math.max(x1 - x0, 1), (h - 24 - 110) / Math.max(y1 - y0, 1));
+        // the height counts as it would be without the spacing slider: more spacing makes the graph taller
+        // than the view (drag to see the rest) rather than smaller, which only made the dots grow (user report)
+        const k = Math.min(1.6, (w - 160) / Math.max(x1 - x0, 1), (h - 24 - 110) / Math.max((y1 - y0) / g.spread, 1));
         view.current = { k, x: w / 2 - ((x0 + x1) / 2) * k, y: 20 + (h - 20) / 2 - ((y0 + y1) / 2) * k };
     };
     // a new size (window, side panel): fitted again if it was, painted at the new resolution
@@ -959,7 +962,7 @@ export const GraphPage = () => {
                 ${' '}(what a paper cites lies to its left, what cites it to its right), height is topic, from the papers' embeddings, except that the papers most cited here are pulled to the middle, as landmarks.
                 ${' '}Pick a question (Read first, Came after, Siblings) to light up its answers; hover a paper to trace its lineage, click one to spread out its citations${res && res.enrich_on && m.logged_in
                 ? ', or to have the server read its references if nobody has yet (about a minute)' : ''}.</p>
-            <label class="graph-spread" title="how far apart the papers are laid out; the dots stay the same size, so more spacing makes crowded parts easier to click">
+            <label class="graph-spread" title="how far apart the papers are up and down: the dots keep their size and the graph gets taller than the view (drag it to see the rest), so crowded parts are easier to click">
                 <span>Spacing</span>
                 <input type="range" min="0.6" max="3" step="0.1" value=${spread} aria-label="spacing between the papers"
                     onInput=${e => changeSpread(Number(e.currentTarget.value))} />

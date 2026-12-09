@@ -182,7 +182,7 @@ const Tools = ({ d, g, single }) => {
         ${d.words.length ? html`<button type="button" class="linkbtn" onClick=${() => setShowWords(s => !s)}>
             ${showWords ? 'hide the words' : 'why these papers?'}</button>` : null}
         ${single ? html`<${TagCheck} tag=${g.tags} />` : null}
-        ${single || (g.rank === 'tags' && g.tags === 'all') ? html`<a ...${costly('taggraph', 'tag=' + encodeURIComponent(g.tags) + (d.viewing ? '&u=' + encodeURIComponent(d.owner) : ''))}
+        ${single || (g.rank === 'tags' && g.tags === 'all') ? html`<a ...${costly('taggraph', 'tag=' + encodeURIComponent(g.tags) + '&u=' + encodeURIComponent(d.viewing ? d.owner : me.get().user))}
             title="the saved papers on a citation graph: what they build on in common, and what came of them">citation graph of ${single ? 'this tag' : 'all tags'}</a>` : null}
         <${Advanced} g=${g} d=${d} />
     </div>

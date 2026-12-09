@@ -728,6 +728,8 @@ export const GraphPage = () => {
         set('open', opened.current.join(','));
         set('sel', sel && sel !== pid ? sel : '');
         set('lens', ln !== 'first' ? ln : '');
+        // a tag's graph names its owner, so the address works in another browser too (user request)
+        if (tag && !u.searchParams.get('u') && me.get().user) u.searchParams.set('u', me.get().user);
         const href = u.href.replace(/%2C/g, ','); // the list of ids stays readable
         if (href !== window.location.href) history.replaceState(history.state, '', href);
     };
@@ -950,7 +952,7 @@ export const GraphPage = () => {
         <section class="graph-head">
             <div class="graph-head-row"><div class="graph-kicker">Citation graph${tag ? ' of a tag' : ''}</div><${OpenPaper} /></div>
             ${tag ? html`<h1><a href=${'/?rank=saved&tags=' + encodeURIComponent(tag) + (owner ? '&u=' + encodeURIComponent(owner) : '')}
-                title="the tag's saved papers, as a list">${tag === 'all' ? 'All tags' : tag}</a>${owner ? html` <span class="muted small">of @${owner}</span>` : null}</h1>`
+                title="the tag's saved papers, as a list">${tag === 'all' ? 'All tags' : tag}</a>${owner && owner !== m.user ? html` <span class="muted small">of @${owner}</span>` : null}</h1>`
             : html`<h1>${center ? html`<a href=${center.url}><${MathText} text=${center.title || pid} /></a>` : pid}</h1>`}
             ${tag && res ? html`<p class="muted small">${tagNote(res, inTag.size, nodes, res.enrich_on && m.logged_in)}</p>` : null}
             <p class="muted small">${tag ? 'How the papers of this tag hang together, what they build on in common, and what came of them.' : 'Where this paper comes from, where it went, and what stands next to it.'} Time runs left to right

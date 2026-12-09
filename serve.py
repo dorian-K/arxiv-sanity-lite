@@ -2315,6 +2315,19 @@ def tag_papers(tag):
     return sorted(pids, key=lambda p: -times.get(p, 0))
 
 
+def no_tag_graph(tag):
+    """why a tag's graph can't be shown: a link to someone's tag needs their profile public (u=)"""
+    if g.not_shared:
+        return (
+            "@%s's profile isn't public (or there is no such user), so their tags can't be shown (its owner can make it public on their profile)."
+            % g.not_shared
+        )
+    if g.owner is None:
+        return 'Log in to see the graph of one of your tags, or open a link that names its owner.'
+    who = 'you have' if g.owner == g.user else '@%s has' % g.owner
+    return 'There is no tag "%s" with saved papers that %s.' % (tag, who)
+
+
 def tag_graph(tag_pids):
     """(ids, outside papers linked to the tag): the tag's papers, then the most linked outside ones"""
     inside = set(tag_pids)
@@ -2344,7 +2357,7 @@ def ui_graph():
     if tag:
         tag_pids = tag_papers(tag)
         if tag_pids is None:
-            return {'error': 'There is no tag "%s" with saved papers here.' % tag}, 404
+            return {'error': no_tag_graph(tag)}, 404
         n_tag, tag_pids = len(tag_pids), tag_pids[:TAG_GRAPH_PAPERS]
         if not pid:
             root = ''

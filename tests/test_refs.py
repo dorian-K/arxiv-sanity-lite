@@ -380,6 +380,15 @@ def test_a_tags_citation_graph(client, corpus, monkeypatch):
     assert {n['id']: n['intag'] for n in r['nodes']}[a] is True
     assert client.get('/ui/graph?tag=nope').status_code == 404
     assert client.get('/ui/graph?tag=cv&pid=../x').status_code == 400
+    # a link sent to someone else names the owner: shown if the profile is public, else said why not
+    client.post('/logout')
+    r = client.get('/ui/graph?tag=cv')
+    assert r.status_code == 404 and 'Log in' in r.get_json()['error']
+    r = client.get('/ui/graph?tag=cv&u=alice')
+    assert r.status_code == 404 and "isn't public" in r.get_json()['error']
+    db.set_public('alice', True)
+    r = client.get('/ui/graph?tag=cv&u=alice').get_json()
+    assert {n['id'] for n in r['nodes'] if n['intag']} == {a, b}
 
 
 def test_papers_whose_list_an_older_parser_missed_may_be_read_again(client, corpus, monkeypatch):

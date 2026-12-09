@@ -17,7 +17,7 @@ import hashlib
 from urllib.parse import urlparse, quote
 import time
 import threading
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from itertools import zip_longest
 
 import numpy as np
@@ -381,7 +381,15 @@ def _start_session(user, readonly=False):
         session['readonly'] = True
 
 
-SHAREABLE = ('ui_list', 'ui_digest', 'digest_more', 'tag_check', 'ui_fit')  # data a ?u= link can show of another user
+SHAREABLE = (
+    'ui_list',
+    'ui_digest',
+    'digest_more',
+    'tag_check',
+    'ui_fit',
+    'ui_graph',
+    'ui_graph_alike',
+)  # data a ?u= link can show of another user
 # what only the user, logged in on the site, may change: never an agent's token, whatever its scope
 ACCOUNT_ENDPOINTS = ('sharing', 'register_email', 'delete_account', 'history_undo')
 AGENT_ENDPOINTS = (
@@ -2206,15 +2214,21 @@ _axes = OrderedDict()
 TOPIC_NEIGHBOURS = 300
 
 
-def topic_axis(features, root):
-    key = (root, features['_version'])
+def topic_axis(features, root, tag_pids=None):
+    """the axis of root's neighbourhood, or on a tag's graph (tag_pids) the axis of the tag's papers and
+    the papers they cite or are cited by, so every fetch for that graph lands on the same scale"""
+    key = (root if tag_pids is None else ('tag', tuple(sorted(tag_pids))), features['_version'])
     if key in _axes:
         return _axes[key]
-    cited, citing, _ = neighbours(root)
-    rows = emb_rows(features, [root] + cited + citing)
+    if tag_pids is None:
+        cited, citing, _ = neighbours(root)
+        around = [root] + cited + citing
+    else:
+        around = sorted(tag_pids) + [p for e in _refs_db().links_of(tag_pids) for p in e]
+    rows = emb_rows(features, around)
     axis = None
     if len(rows) >= 4:
-        x = np.asarray(features['x_emb'][sorted(rows.values())[:TOPIC_NEIGHBOURS]], dtype=np.float32)
+        x = np.asarray(features['x_emb'][sorted(list(rows.values())[:TOPIC_NEIGHBOURS])], dtype=np.float32)
         mean = x.mean(axis=0)
         pc = np.linalg.svd(x - mean, full_matrices=False)[2][0]
         proj = (x - mean) @ pc
@@ -2282,32 +2296,85 @@ def alike_nodes(features, pid, skip, axis):
     return nodes
 
 
+# a tag's graph (/graph?tag=): the tag's papers (the newest TAG_GRAPH_PAPERS), the links among them,
+# and the papers outside it that several of them cite or that cite several of them (their common
+# ground and what built on them; one is enough for a tag of up to TAG_GRAPH_FEW papers), the most
+# linked TAG_GRAPH_MORE. a click on a paper spreads out all its citations, as on a paper's graph
+TAG_GRAPH_PAPERS = 300
+TAG_GRAPH_MORE = 300
+TAG_GRAPH_FEW = 5
+
+
+def tag_papers(tag):
+    """all pids of the page owner's tag ('all': every tag), newest first, or None if there's no such tag"""
+    tags = get_tags()
+    pids = set().union(*tags.values()) if tag == 'all' else tags.get(tag)
+    if not pids:
+        return None
+    times = get_times()[0]
+    return sorted(pids, key=lambda p: -times.get(p, 0))
+
+
+def tag_graph(tag_pids):
+    """(ids, outside papers linked to the tag): the tag's papers, then the most linked outside ones"""
+    inside = set(tag_pids)
+    links = Counter()
+    for a, b in _refs_db().links_of(tag_pids):
+        if a in inside and b not in inside:
+            links[b] += 1
+        elif b in inside and a not in inside:
+            links[a] += 1
+    least = 1 if len(inside) <= TAG_GRAPH_FEW else 2
+    more = [p for p, k in links.most_common() if k >= least][:TAG_GRAPH_MORE]
+    return list(tag_pids) + more
+
+
 @app.route('/ui/graph')
 def ui_graph():
     """
     one paper's neighbourhood: the papers it cites and the analyzed ones citing it, with the links
     among them, each with its height on the root paper's topic axis; for the root itself also the
-    papers closest to it in content that no citation links to it
+    papers closest to it in content that no citation links to it. with tag= (and no pid) a tag's
+    graph (tag_graph), with tag= and pid a paper's neighbourhood on the tag's topic axis
     """
     pid = request.args.get('pid', '').strip()
     root = request.args.get('root', '').strip() or pid
-    if not is_paper_id(pid) or not is_paper_id(root):
+    tag = request.args.get('tag', '').strip()
+    tag_pids, n_tag = None, 0
+    if tag:
+        tag_pids = tag_papers(tag)
+        if tag_pids is None:
+            return {'error': 'There is no tag "%s" with saved papers here.' % tag}, 404
+        n_tag, tag_pids = len(tag_pids), tag_pids[:TAG_GRAPH_PAPERS]
+        if not pid:
+            root = ''
+    if (pid or not tag) and not is_paper_id(pid) or root and not is_paper_id(root):
         return {'error': 'Not a paper id.'}, 400
     rdb = _refs_db()
-    cited, citing, n_refs = neighbours(pid)
-    ids = [pid] + cited[:GRAPH_MAX] + citing[:GRAPH_MAX]
+    if pid:
+        cited, citing, n_refs = neighbours(pid)
+        ids = [pid] + cited[:GRAPH_MAX] + citing[:GRAPH_MAX]
+    else:
+        cited, citing, n_refs = [], [], 0
+        ids = tag_graph(tag_pids)
     nodes = graph_nodes(ids)
+    if tag_pids is not None:
+        inside = set(tag_pids)
+        for n in nodes:
+            n['intag'] = n['id'] in inside
     near = []
     try:  # the topic axis and the related papers only decorate the graph
         if features_exist():
             features = get_features()
-            axis = topic_axis(features, root)
+            axis = topic_axis(features, root, tag_pids) if tag_pids is not None else topic_axis(features, root)
             add_topics(features, nodes, axis)
-            if pid == root and not rate_limited('rank'):  # reads every embedding once
+            if pid and pid == root and not rate_limited('rank'):  # reads every embedding once
                 near = alike_nodes(features, pid, set(ids), axis)
     except Exception as e:
-        print("graph topics of %s: %s" % (pid, e))
+        print("graph topics of %s: %s" % (pid or tag, e))
     return {
+        'tag': tag,
+        'n_tag': n_tag,
         'pid': pid,
         'nodes': nodes,
         'ghosts': near,
@@ -2325,7 +2392,8 @@ def ui_graph_alike():
     """the papers closest to pid in content that it neither cites nor is cited by, for the graph's side panel"""
     pid = request.args.get('pid', '').strip()
     root = request.args.get('root', '').strip() or pid
-    if not is_paper_id(pid) or not is_paper_id(root):
+    tag = request.args.get('tag', '').strip()
+    if not is_paper_id(pid) or not tag and not is_paper_id(root):
         return {'error': 'Not a paper id.'}, 400
     if not features_exist():
         return {'pid': pid, 'ghosts': []}
@@ -2334,7 +2402,9 @@ def ui_graph_alike():
     cited, citing, _ = neighbours(pid)
     features = get_features()
     try:
-        near = alike_nodes(features, pid, {pid, *cited, *citing}, topic_axis(features, root))
+        tag_pids = (tag_papers(tag) or [])[:TAG_GRAPH_PAPERS] if tag else None
+        axis = topic_axis(features, root, tag_pids) if tag_pids else topic_axis(features, root)
+        near = alike_nodes(features, pid, {pid, *cited, *citing}, axis)
     except Exception as e:
         print("graph alike of %s: %s" % (pid, e))
         near = []

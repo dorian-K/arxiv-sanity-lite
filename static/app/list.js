@@ -2,7 +2,7 @@
 // search, newest, similar to a paper), with the user's tags, the tabs of a tag and the
 // ranking's settings. every choice changes the address and fetches /ui/list with it
 import { matcher } from 'app/highlight';
-import { html, setShared, useState, useEffect, useRef, me, api, useData, navigate, location, tagRequest, canEdit, Err, useAction, prefetchOnHover } from 'app/lib';
+import { html, setShared, useState, useEffect, useRef, me, api, useData, navigate, location, tagRequest, canEdit, Err, useAction, prefetchOnHover, costly } from 'app/lib';
 import { Page, PaperList, Skeleton, ViewSwitch, WordList, TagCheck, ViewBanner, tagUrl, FOR_YOU_DAYS, withMadeTags } from 'app/papers';
 
 // a page address -> the address of its data
@@ -182,6 +182,8 @@ const Tools = ({ d, g, single }) => {
         ${d.words.length ? html`<button type="button" class="linkbtn" onClick=${() => setShowWords(s => !s)}>
             ${showWords ? 'hide the words' : 'why these papers?'}</button>` : null}
         ${single ? html`<${TagCheck} tag=${g.tags} />` : null}
+        ${single ? html`<a ...${costly('taggraph', 'tag=' + encodeURIComponent(g.tags) + (d.viewing ? '&u=' + encodeURIComponent(d.owner) : ''))}
+            title="the tag's papers on a citation graph: what they build on in common, and what came of them">citation graph of this tag</a>` : null}
         <${Advanced} g=${g} d=${d} />
     </div>
     ${showWords && d.words.length ? html`<section id="wordwrap"><${WordList} words=${d.words} desc=${d.words_desc} /></section>` : null}`;

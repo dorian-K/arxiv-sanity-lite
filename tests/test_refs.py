@@ -355,6 +355,33 @@ def test_the_citation_graph_and_asking_for_papers(client, corpus, monkeypatch):
         assert enrich_daemon.requested_due(pdb, rdb) == [] and rdb.requested() == []
 
 
+def test_a_tags_citation_graph(client, corpus, monkeypatch):
+    a, b, c, d, e, f, x = sorted(corpus)[:7]
+    with db.get_refs_db() as rdb:  # a and b are saved; both cite c, only a cites d; e cites a and b
+        rdb.put_refs(a, 'ok', [(1, c, 'C', None, 'C'), (2, d, 'D', None, 'D'), (3, b, 'B', None, 'B')], 'html')
+        rdb.put_refs(b, 'ok', [(1, c, 'C', None, 'C')], 'html')
+        rdb.put_refs(e, 'ok', [(1, a, 'A', None, 'A'), (2, b, 'B', None, 'B')], 'html')
+        rdb.put_refs(f, 'ok', [(1, x, 'X', None, 'X')], 'html')
+        assert sorted(rdb.links_of([a, b])) == sorted([(a, c), (a, d), (a, b), (b, c), (e, a), (e, b)])
+    assert client.get('/ui/graph?tag=cv').status_code == 404  # nobody's tag
+    login(client)
+    client.post(f'/add/{a}/cv')
+    client.post(f'/add/{b}/cv')
+    r = client.get('/ui/graph?tag=cv').get_json()
+    # a tag of a few papers: everything linked to one of them, else only what links to several
+    assert {n['id']: n['intag'] for n in r['nodes']} == {a: True, b: True, c: False, d: False, e: False}
+    assert r['pid'] == '' and r['n_tag'] == 2 and (a, b) in map(tuple, r['edges'])
+    import serve
+
+    monkeypatch.setattr(serve, 'TAG_GRAPH_FEW', 1)
+    assert {n['id'] for n in client.get('/ui/graph?tag=cv').get_json()['nodes']} == {a, b, c, e}
+    # a paper spread out on the tag's graph keeps saying which papers are the tag's
+    r = client.get(f'/ui/graph?pid={c}&tag=cv').get_json()
+    assert {n['id']: n['intag'] for n in r['nodes']}[a] is True
+    assert client.get('/ui/graph?tag=nope').status_code == 404
+    assert client.get('/ui/graph?tag=cv&pid=../x').status_code == 400
+
+
 def test_papers_whose_list_an_older_parser_missed_may_be_read_again(client, corpus, monkeypatch):
     import enrich_daemon
     import serve

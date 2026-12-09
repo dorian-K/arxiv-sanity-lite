@@ -355,7 +355,10 @@ export function pageReady() {
 // rendered page, and a headless Chrome swarm opened ~80k "similar" pages a day. data-go holds the kind
 // and the id, not a url. the same papers are open to crawlers as cheap pages (/p/<id>, a hidden link on
 // every card), so they still find all the content without the costly paths
-const GO = { similar: id => '/?rank=pid&pid=' + id, graph: id => '/graph?pid=' + id, citing: id => '/?rank=citing&pid=' + id };
+const GO = {
+    similar: id => '/?rank=pid&pid=' + id, graph: id => '/graph?pid=' + id, citing: id => '/?rank=citing&pid=' + id,
+    taggraph: q => '/graph?' + q, // q: tag=<tag>[&u=<owner>], url-encoded (no spaces)
+};
 const arm = e => {
     const a = e.currentTarget;
     if (a.hasAttribute('href')) return;

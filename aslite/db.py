@@ -2305,6 +2305,17 @@ class RefsDB:
         """the processed papers whose references include this arXiv id"""
         return [r[0] for r in self.con.execute('SELECT DISTINCT citing FROM refs WHERE cited = ?', (pid,))]
 
+    def links_of(self, pids):
+        """[(citing, cited)] of every known citation from or to one of pids (a tag's graph)"""
+        pids, out = list(dict.fromkeys(pids)), set()
+        for i in range(0, len(pids), 500):
+            chunk = pids[i : i + 500]
+            marks = ','.join('?' * len(chunk))
+            for col in ('citing', 'cited'):
+                q = f'SELECT DISTINCT citing, cited FROM refs WHERE {col} IN ({marks}) AND cited IS NOT NULL AND citing != cited'
+                out.update(self.con.execute(q, chunk))
+        return sorted(out)
+
     def edges_among(self, pids):
         """[(citing, cited)] between papers of pids, from the references known so far"""
         pids = list(dict.fromkeys(pids))[:2000]

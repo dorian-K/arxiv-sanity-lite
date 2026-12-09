@@ -45,9 +45,8 @@ export class Graph {
         const now = performance.now();
         for (const [a, b] of res.edges) if (!this.edges.has(a + '>' + b)) this.edges.set(a + '>' + b, [a, b, now]);
         this.edgesAt = now;
-        const self = this.nodes.get(res.pid);
-        self.expanded = true;
-        self.ghost = false;
+        const self = this.nodes.get(res.pid); // none on a tag's graph
+        if (self) { self.expanded = true; self.ghost = false; }
         this.layoutYears();
         this.alpha = Math.max(this.alpha, 0.9);
     }
@@ -487,6 +486,45 @@ const lensPicks = (lens, { g, pid, cited, out, ancestors, descendants, alike: al
     return [...sharing.slice(0, LENS_MAX - Math.min(4, content.length)), ...content].slice(0, LENS_MAX);
 };
 
+// what reach() finds from any of several papers
+const reachAll = (g, starts, dir) => {
+    if (starts.length === 1) return g.reach(starts[0], dir);
+    const all = new Set();
+    for (const s of starts) for (const x of g.reach(s, dir)) all.add(x);
+    return all;
+};
+
+// a tag's graph with no paper selected: the lenses look at the tag's papers together
+const TAG_LENSES = {
+    first: 'What the papers of this tag build on, cited by the most of them first: the common ground to know.',
+    next: 'Papers citing the papers of this tag, newest first: what came of them.',
+    siblings: 'Papers outside the tag sharing the most references with its papers: likely candidates for it.',
+};
+const TAG_EMPTY = 'Nothing yet: the references of the tag\'s papers haven\'t been read, or they don\'t link to the same papers. Click one of its papers to spread out its citations or have them read.';
+const tagPicks = (lens, { g, inTag, out }) => {
+    const outside = [...g.nodes.values()].filter(n => !n.ghost && !inTag.has(n.id));
+    const count = f => outside.map(n => ({ n, k: f(n) })).filter(x => x.k > 0);
+    let list;
+    if (lens === 'first') {
+        list = count(n => [...inTag].filter(t => (out.get(t) || []).includes(n.id)).length)
+            .sort((a, b) => b.k - a.k || (a.n.year || 0) - (b.n.year || 0)).map(({ n, k }) => ({ n, why: 'cited by ' + k + ' of the tag' }));
+    } else if (lens === 'next') {
+        list = count(n => (out.get(n.id) || []).filter(x => inTag.has(x)).length)
+            .sort((a, b) => (b.n.year || 0) - (a.n.year || 0) || b.k - a.k).map(({ n, k }) => ({ n, why: 'cites ' + k + ' of the tag' }));
+    } else {
+        const refs = new Set([...inTag].flatMap(t => out.get(t) || []));
+        list = count(n => (out.get(n.id) || []).filter(x => refs.has(x)).length).filter(x => x.k >= 2)
+            .sort((a, b) => b.k - a.k).map(({ n, k }) => ({ n, why: 'shares ' + k + ' references with the tag' }));
+    }
+    return list.slice(0, LENS_MAX);
+};
+// how much of a tag's graph is known: the papers shown, and those whose references aren't read yet
+const tagNote = (res, n, nodes, canAsk) => {
+    const unread = nodes.filter(x => x.intag && x.state !== 'analyzed').length;
+    return (res.n_tag > n ? 'The newest ' + n + ' of its ' + res.n_tag + ' papers' : 'Its ' + n + ' papers') + ' and ' + (nodes.length - n) + ' linked to them'
+        + (unread ? '; the references of ' + unread + ' of its papers haven\'t been read yet (hollow dots)' + (canAsk ? ': click one to have them read' : '') : '') + '.';
+};
+
 // the box at the top: a graph around another paper, by its id, a link, or words of its title
 const OpenPaper = () => {
     const [err, setErr] = useState('');
@@ -528,6 +566,11 @@ const STATE_TEXT = {
 export const GraphPage = () => {
     const url = location.use();
     const pid = url.searchParams.get('pid') || '';
+    // a tag's graph (/graph?tag=, of a shared profile with u=): the tag's papers and what links them,
+    // no paper in the middle
+    const tag = pid ? '' : url.searchParams.get('tag') || '';
+    const owner = url.searchParams.get('u') || '';
+    const graphKey = pid || 'tag\n' + tag + '\n' + owner;
     const m = me.use();
     const gRef = useRef(null);
     const pageRef = useRef(null);
@@ -599,7 +642,9 @@ export const GraphPage = () => {
     };
 
     // the topic axis is the first paper's (root), so papers added later land on the same scale
-    const fetchAround = id => api('/ui/graph?pid=' + encodeURIComponent(id) + '&root=' + encodeURIComponent(pid));
+    // (on a tag's graph, the tag's)
+    const scope = () => (tag ? '&tag=' + encodeURIComponent(tag) + (owner ? '&u=' + encodeURIComponent(owner) : '') : '&root=' + encodeURIComponent(pid));
+    const fetchAround = id => api('/ui/graph?pid=' + encodeURIComponent(id) + scope());
 
     // every answer is checked against the graph it was asked for: a response that arrives after
     // another paper's graph was opened (Back, "Start from here") must not be merged into that one
@@ -634,13 +679,14 @@ export const GraphPage = () => {
     useEffect(() => {
         gRef.current = new Graph(pid);
         fitted.current = true;
-        setRes(null); setError(''); setSelected(pid); setActionError('');
-        if (!pid) return undefined;
+        setRes(null); setError(''); setSelected(pid || null); setActionError('');
+        if (!pid && !tag) return undefined;
         const g = gRef.current;
-        fetchAround(pid).then(r => {
+        (pid ? fetchAround(pid) : api('/ui/graph?' + scope().slice(1))).then(r => {
             if (gRef.current !== g) return; // another paper's graph by now
             g.merge(r, pid);
             setRes(r);
+            if (!pid) { alikeOf.current = new Map(); run(); return; }
             const c = g.nodes.get(pid);
             c.x = g.yearX(c.year); c.y = 0;
             alikeOf.current = new Map([[pid, r.ghosts || []]]);
@@ -650,17 +696,17 @@ export const GraphPage = () => {
             run();
         }).catch(e => { if (gRef.current === g) setError(e.message); });
         return () => { gRef.current = null; };
-    }, [pid]);
+    }, [graphKey]);
 
     // the selected paper's alike papers float around it (asked for once per paper)
     useEffect(() => {
         const g = gRef.current;
         const id = selected || pid;
         const n = g && g.nodes.get(id);
-        if (!n || n.ghost || !res) return;
+        if (!n || n.ghost || !res) { if (g && !id && [...g.nodes.values()].some(x => x.ghost)) { g.setGhosts(null, []); run(); } return; }
         const show = () => { if (gRef.current === g) { g.setGhosts(id, alikeOf.current.get(id) || []); run(); setAlikeTick(t => t + 1); } };
         if (alikeOf.current.has(id)) { show(); return; }
-        api('/ui/graph/alike?pid=' + encodeURIComponent(id) + '&root=' + encodeURIComponent(pid))
+        api('/ui/graph/alike?pid=' + encodeURIComponent(id) + scope())
             .then(r => { alikeOf.current.set(id, r.ghosts); show(); }).catch(() => {});
     }, [selected, res !== null]);
 
@@ -683,7 +729,7 @@ export const GraphPage = () => {
             }
         }, POLL);
         return () => clearInterval(timer);
-    }, [pid]);
+    }, [graphKey]);
 
     // a click on a paper selects it, spreads out its citations if they are known, or asks for them
     const clickNode = n => {
@@ -781,10 +827,10 @@ export const GraphPage = () => {
         else if (d && !d.moved && !d.pinch && !d.node) setSelected(null);
     };
 
-    if (!pid || error) {
+    if ((!pid && !tag) || error) {
         return html`<div class="page"><section class="card">
             <h1>Citation graph</h1>
-            ${pid ? html`<p class="form-error">${error}</p>` : html`<p class="muted">Which paper's graph should it show?</p>`}
+            ${pid || tag ? html`<p class="form-error">${error}</p>` : html`<p class="muted">Which paper's graph should it show?</p>`}
             <${OpenPaper} />
         </section></div>`;
     }
@@ -792,22 +838,27 @@ export const GraphPage = () => {
     const v = view.current;
     const center = g && g.nodes.get(pid);
     const { cited, out, inn } = g ? g.stats() : { cited: new Map(), out: new Map(), inn: new Map() };
-    // which side of the center a paper is on, for its color
-    const ancestors = g ? g.reach(pid, 'out') : new Set(), descendants = g ? g.reach(pid, 'inn') : new Set();
-    const side = id => (id === pid ? 'center' : ancestors.has(id) ? 'past' : descendants.has(id) ? 'future' : 'other');
     const all = g ? [...g.nodes.values()] : [];
     const nodes = all.filter(n => !n.ghost);
-    // the lenses look at the selected paper (else this page's): what to read before it, after it, beside it
+    // the lenses look at the selected paper (else this page's, or on a tag's graph the tag's papers):
+    // what to read before it, after it, beside it
     const subject = g && selected && g.nodes.get(selected) && !g.nodes.get(selected).ghost ? selected : pid;
+    const inTag = new Set(tag ? nodes.filter(n => n.intag).map(n => n.id) : []);
+    const starts = subject ? [subject] : [...inTag];
+    // which side of the center (the selected paper on a tag's graph, else the tag) a paper is on, for its color
+    const ancestors = g ? reachAll(g, starts, 'out') : new Set(), descendants = g ? reachAll(g, starts, 'inn') : new Set();
+    const isCenter = id => (tag && !subject ? inTag.has(id) : id === (tag ? subject : pid));
+    const side = id => (isCenter(id) ? 'center' : ancestors.has(id) ? 'past' : descendants.has(id) ? 'future' : 'other');
     const sim = new Map((alikeOf.current.get(subject) || []).map(x => [x.id, x.similarity]));
     const alike = g ? [...sim.keys()].map(id => g.nodes.get(id)).filter(Boolean) : [];
     const ghostList = all.filter(n => n.ghost);
-    const picks = g ? lensPicks(lens, { g, pid: subject, cited, out, ancestors: g.reach(subject, 'out'), descendants: g.reach(subject, 'inn'), alike, sim }) : [];
+    const picks = !g ? [] : subject ? lensPicks(lens, { g, pid: subject, cited, out, ancestors: g.reach(subject, 'out'), descendants: g.reach(subject, 'inn'), alike, sim })
+        : tagPicks(lens, { g, inTag, out });
     const rank = new Map(picks.map((p, i) => [p.n.id, i + 1]));
     const focus = hover;
     const up_ = focus && g ? g.reach(focus, 'out') : null;
     const down_ = focus && g ? g.reach(focus, 'inn') : null;
-    const lit = id => (focus ? up_.has(id) || down_.has(id) : id === pid || id === subject || rank.has(id));
+    const lit = id => (focus ? up_.has(id) || down_.has(id) : id === pid || id === subject || rank.has(id) || (!subject && inTag.has(id)));
     const top = nodes.filter(n => (cited.get(n.id) || 0) >= 2 && n.id !== pid).sort((a, b) => cited.get(b.id) - cited.get(a.id));
     // labels: the paper itself, the hovered and selected ones, the lens's picks, then the most cited
     // (drawGraph places them, and any other when zoomed in)
@@ -826,9 +877,12 @@ export const GraphPage = () => {
     return html`
     <div class="graph-page" ref=${pageRef}>
         <section class="graph-head">
-            <div class="graph-head-row"><div class="graph-kicker">Citation graph</div><${OpenPaper} /></div>
-            <h1>${center ? html`<a href=${center.url}><${MathText} text=${center.title || pid} /></a>` : pid}</h1>
-            <p class="muted small">Where this paper comes from, where it went, and what stands next to it. Time runs left to right
+            <div class="graph-head-row"><div class="graph-kicker">Citation graph${tag ? ' of a tag' : ''}</div><${OpenPaper} /></div>
+            ${tag ? html`<h1><a href=${'/?rank=saved&tags=' + encodeURIComponent(tag) + (owner ? '&u=' + encodeURIComponent(owner) : '')}
+                title="the tag's saved papers, as a list">${tag === 'all' ? 'All tags' : tag}</a>${owner ? html` <span class="muted small">of @${owner}</span>` : null}</h1>`
+            : html`<h1>${center ? html`<a href=${center.url}><${MathText} text=${center.title || pid} /></a>` : pid}</h1>`}
+            ${tag && res ? html`<p class="muted small">${tagNote(res, inTag.size, nodes, res.enrich_on && m.logged_in)}</p>` : null}
+            <p class="muted small">${tag ? 'How the papers of this tag hang together, what they build on in common, and what came of them.' : 'Where this paper comes from, where it went, and what stands next to it.'} Time runs left to right
                 ${' '}(what a paper cites lies to its left, what cites it to its right), height is topic, from the papers' embeddings, except that the papers most cited here are pulled to the middle, as landmarks.
                 ${' '}Pick a question (Read first, Came after, Siblings) to light up its answers; hover a paper to trace its lineage, click one to spread out its citations${res && res.enrich_on && m.logged_in
                 ? ', or to have the server read its references if nobody has yet (about a minute)' : ''}.</p>
@@ -855,7 +909,7 @@ export const GraphPage = () => {
                     <button type="button" class="btn btn-small" title="show the whole graph" onClick=${() => { fitted.current = true; fit(); paintSoon(); }}>Fit</button>
                 </div>
                 ${g && res ? html`<div class="graph-count">
-                    <span><i class="lg past"></i>built on</span><span><i class="lg center"></i>this paper</span><span><i class="lg future"></i>built on it</span>
+                    <span><i class="lg past"></i>built on</span><span><i class="lg center"></i>${tag ? (subject ? 'selected paper' : 'in the tag') : 'this paper'}</span><span><i class="lg future"></i>built on it</span>
                     <span><i class="lg hollow"></i>not read yet</span><span><i class="lg saved"></i>yours</span>
                     ${ghostList.length ? html`<span><i class="lg ghost"></i>alike, not linked</span>` : null}
                     <span class="muted">${nodes.length} papers · ${g.edges.size} citations${reading ? ' · ' + reading + ' being read' : ''}</span>
@@ -870,12 +924,12 @@ export const GraphPage = () => {
                             aria-selected=${lens === key} class=${'btn btn-small' + (lens === key ? ' btn-primary' : '')} title=${text}
                             onClick=${() => setLens(key)}>${name}</button>`)}
                     </div>
-                    <p class="muted small">${LENSES[lens][1]}</p>
+                    <p class="muted small">${subject ? LENSES[lens][1] : TAG_LENSES[lens]}</p>
                     ${picks.length ? html`<ol>${picks.map(({ n, why }) => html`<li key=${n.id} class=${n.ghost ? 'ghost' : ''}>
                         <button type="button" class="linkbtn" onClick=${() => clickNode(n)}
                             onPointerEnter=${() => setHover(n.id)} onPointerLeave=${() => setHover(null)}>${short(n.title || n.id, 70)}</button>
                         <div class="muted small">${n.year}${n.authors ? ' · ' + n.authors : ''} · ${why}${n.saved && n.saved.length ? ' · ★ yours' : ''}</div></li>`)}</ol>`
-                    : html`<p class="muted small"><i>${lens === 'next' ? 'Nothing here cites it yet, and no newer paper is close in content.'
+                    : html`<p class="muted small"><i>${!subject ? TAG_EMPTY : lens === 'next' ? 'Nothing here cites it yet, and no newer paper is close in content.'
                         : lens === 'first' ? 'Its references haven\'t been read yet.'
                         : 'No paper here shares its references yet: spread out a few of its references or citing papers to find some.'}</i></p>`}
                 </div>

@@ -948,6 +948,12 @@ export const GraphPage = () => {
                 ${' '}(what a paper cites lies to its left, what cites it to its right), height is topic, from the papers' embeddings, except that the papers most cited here are pulled to the middle, as landmarks.
                 ${' '}Pick a question (Read first, Came after, Siblings) to light up its answers; hover a paper to trace its lineage, click one to spread out its citations${res && res.enrich_on && m.logged_in
                 ? ', or to have the server read its references if nobody has yet (about a minute)' : ''}.</p>
+            <label class="graph-spread" title="how far apart the papers are laid out; the dots stay the same size, so more spacing makes crowded parts easier to click">
+                <span>Spacing</span>
+                <input type="range" min="0.6" max="3" step="0.1" value=${spread} aria-label="spacing between the papers"
+                    onInput=${e => changeSpread(Number(e.currentTarget.value))} />
+                <span class="muted small">${spread < 1 ? 'tight' : spread > 1.05 ? 'wide' : 'normal'}</span>
+            </label>
         </section>
         <div class="graph-wrap">
             <div class="graph-canvas" ref=${boxRef}>
@@ -970,12 +976,6 @@ export const GraphPage = () => {
                         onClick=${() => zoomAt(cvRef.current.clientWidth / 2, cvRef.current.clientHeight / 2, 1 / 1.3)}>−</button>
                     <button type="button" class="btn btn-small" title="show the whole graph" onClick=${() => { fitted.current = true; fit(); paintSoon(); }}>Fit</button>
                 </div>
-                <label class="graph-spread" title="how far apart the papers are laid out; the dots stay the same size, so more spacing makes crowded parts easier to click">
-                    <span>Spacing</span>
-                    <input type="range" min="0.6" max="3" step="0.1" value=${spread} aria-label="spacing between the papers"
-                        onInput=${e => changeSpread(Number(e.currentTarget.value))} />
-                    <span class="muted small">${spread < 1 ? 'tight' : spread > 1.05 ? 'wide' : 'normal'}</span>
-                </label>
                 ${g && res ? html`<div class="graph-count">
                     <span><i class="lg past"></i>built on</span><span><i class="lg center"></i>${tag ? (subject ? 'selected paper' : 'in the tag') : 'this paper'}</span><span><i class="lg future"></i>built on it</span>
                     <span><i class="lg hollow"></i>not read yet</span><span><i class="lg saved"></i>yours</span>

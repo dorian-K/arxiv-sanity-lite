@@ -623,6 +623,10 @@ export const GraphPage = () => {
     const [, setAlikeTick] = useState(0);
     const [busy, setBusy] = useState(false);
     const [actionError, setActionError] = useState('');
+    // a visitor clicked a paper whose references only a logged-in user can have read: said over the graph
+    // for a while (user request: it wasn't obvious why nothing happened)
+    const [needLogin, setNeedLogin] = useState(null);
+    const needLoginTimer = useRef(0);
     const view = useRef({ x: 0, y: 0, k: 1 }); // pan and zoom
     const drag = useRef(null);
     const pointers = useRef(new Map());
@@ -799,7 +803,11 @@ export const GraphPage = () => {
         if (n.ghost) { expand(n.id); return; } // onto the graph for real, with its citations
         if (n.state === 'analyzed' && !n.expanded) expand(n.id);
         else if (n.state === 'new' && res && res.enrich_on && m.logged_in) analyze(n.id);
-        else redraw();
+        else if (n.state === 'new' && res && res.enrich_on && !m.logged_in) {
+            setNeedLogin(n.id);
+            clearTimeout(needLoginTimer.current);
+            needLoginTimer.current = setTimeout(() => setNeedLogin(null), 9000);
+        } else redraw();
     };
 
     // pointer handling: drag a paper, drag the background to pan, wheel or pinch to zoom
@@ -965,9 +973,14 @@ export const GraphPage = () => {
                     left: Math.min(hov.x * v.k + v.x + 14, (cvRef.current ? cvRef.current.clientWidth : 600) - 260) + 'px',
                     top: Math.min(hov.y * v.k + v.y + 14, h - 90) + 'px' }}>
                     <b><${MathText} text=${hov.title || hov.id} /></b>
-                    <div class="muted">${hov.year}${hov.authors ? ' · ' + hov.authors : ''} · ${STATE_TEXT[hov.state]}</div>
+                    <div class="muted">${hov.year}${hov.authors ? ' · ' + hov.authors : ''} · ${STATE_TEXT[hov.state]}${hov.state === 'new' && !hov.ghost && res && res.enrich_on && !m.logged_in ? ' (log in to have them read)' : ''}</div>
                     <div class="muted">${hov.ghost ? Math.round(100 * (hov.similarity || 0)) + '% alike in content, but no citation links it here. Click to add it.'
                         : 'cited by ' + (cited.get(hov.id) || 0) + ' here' + ((out.get(hov.id) || []).length ? ' · cites ' + out.get(hov.id).length + ' here' : '')}</div>
+                </div>` : null}
+                ${needLogin && g && g.nodes.get(needLogin) ? html`<div class="graph-toast" role="status">
+                    <b>${short(g.nodes.get(needLogin).title || needLogin, 60)}</b>: its references haven't been read yet, so its citations can't be spread out.
+                    ${' '}Reading them (about a minute) is for logged-in users. <a href="/profile">Log in or sign up</a>, it's free.
+                    <button type="button" class="linkbtn" aria-label="close" onClick=${() => setNeedLogin(null)}>×</button>
                 </div>` : null}
                 <div class="graph-zoom">
                     <button type="button" class="btn btn-small" title="zoom in" aria-label="zoom in"
@@ -1026,7 +1039,8 @@ const Selected = ({ n, res, m, queue, cited, out, busy, error, onExpand, onAnaly
                 onClick=${() => onExpand(n.id)} title="add the papers it cites and the ones citing it">Spread out its citations</button>` : null}
             ${n.state === 'new' && res.enrich_on && m.logged_in ? html`<button type="button" class="btn btn-small btn-primary" disabled=${busy}
                 onClick=${() => onAnalyze(n.id)} title=${'the server reads its reference list from ' + n.source + ', about a minute'}>Read its references</button>` : null}
-            ${n.state === 'new' && !m.logged_in ? html`<span class="muted small"><a href="/profile">Log in</a> to have its references read.</span>` : null}
+            ${n.state === 'new' && !m.logged_in && res.enrich_on ? html`<div class="graph-needs-login">Its references haven't been read yet, so its citations can't be spread out.
+                ${' '}Having them read is for logged-in users: <a class="btn btn-small btn-primary" href="/profile">Log in or sign up</a></div>` : null}
             ${!isCenter ? html`<a class="btn btn-small" ...${costly('graph', n.id)} title="a new graph around this paper">Start from here</a>` : null}
             ${n.here ? html`<a class="btn btn-small" ...${costly('similar', n.id)} title="papers like it, by their text">Similar</a>` : null}
             <a class="btn btn-small" href=${n.pdf}>pdf</a>

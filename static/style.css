@@ -851,7 +851,7 @@ body:has(.graph-page) #header { padding-left: 16px; padding-right: 16px; }
     background: var(--surface); box-shadow: 0 6px 24px rgba(0, 0, 0, .14); font-size: 13px; line-height: 1.35; pointer-events: none; }
 .graph-tip .muted { font-size: 12px; margin-top: 3px; }
 
-.graph-side { display: flex; flex-direction: column; gap: 12px; position: sticky; top: 8px; max-height: calc(100dvh - 16px); overflow: auto; }
+.graph-side { display: flex; flex-direction: column; gap: 12px; position: sticky; top: calc(var(--header-h, 48px) + 8px); max-height: calc(100dvh - var(--header-h, 48px) - 16px); overflow: auto; }
 .graph-side .card { margin: 0; }
 .graph-panel { border-left: 4px solid var(--g-other); }
 .graph-panel.analyzed { border-left-color: var(--link); }
@@ -864,7 +864,17 @@ body:has(.graph-page) #header { padding-left: 16px; padding-right: 16px; }
 .graph-top ol { margin: 0; padding-left: 20px; font-size: 13px; }
 .graph-top li { margin: 4px 0; }
 .graph-top li .muted.small { margin: 0; }
-.graph-lenses { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 4px; }
+/* tabs (the papers looked at, the lenses): an underline marks the open one, nothing looks like a button */
+.graph-tabs { display: flex; gap: 0 2px; margin-bottom: 8px; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: thin; }
+.graph-tabs [role="tab"] { flex: none; margin-bottom: -1px; padding: 6px 10px; border: 0; border-bottom: 2px solid transparent;
+    background: none; color: var(--muted); font: inherit; font-size: 14px; white-space: nowrap; cursor: pointer; }
+.graph-tabs [role="tab"]:hover { color: var(--text); }
+.graph-tabs [role="tab"][aria-selected="true"] { color: var(--text); border-bottom-color: var(--accent); font-weight: 600; }
+.graph-papertabs { flex-wrap: wrap; overflow: visible; margin-bottom: 10px; }
+.graph-ptab { display: inline-flex; flex: none; align-items: center; }
+.graph-ptab [role="tab"] { padding-right: 2px; }
+.graph-ptab-x { padding: 0 6px; border: 0; background: none; color: var(--muted); font-size: 16px; line-height: 1; cursor: pointer; }
+.graph-ptab-x:hover { color: var(--text); }
 .graph-lens li.ghost .linkbtn { color: var(--g-ghost); }
 .graph-top .linkbtn { text-align: left; font-size: 13px; }
 @media (max-width: 760px) {

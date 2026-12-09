@@ -487,6 +487,7 @@ const LENSES = {
 };
 const LENS_MAX = 10;
 const SPREAD_KEY = 'resanity-graph-spread';
+const TABS_MAX = 12; // tabs of papers looked at, in the side panel
 const OPEN_MAX = 100; // papers spread out that the address remembers
 
 // the papers each lens picks, best first, each with why
@@ -611,6 +612,10 @@ export const GraphPage = () => {
     // so a reload or a copied link opens the same graph (user request)
     const [selected, setSelected] = useState(url.searchParams.get('sel') || pid);
     const opened = useRef([]); // papers spread out, in order
+    // a tab in the side panel for every paper selected so far (tabs=), besides the graph's own (user request)
+    const [tabs, setTabs] = useState(() => (url.searchParams.get('tabs') || '').split(',').filter(Boolean).slice(0, TABS_MAX));
+    const tabsRef = useRef(tabs);
+    tabsRef.current = tabs;
     // how far apart the papers are (user request: crowded graphs were hard to click), this browser's choice
     const [spread, setSpreadState] = useState(() => { try { return Number(localStorage.getItem(SPREAD_KEY)) || 1; } catch (e) { return 1; } });
     const changeSpread = x => {
@@ -731,6 +736,7 @@ export const GraphPage = () => {
         set('open', opened.current.join(','));
         set('sel', sel && sel !== pid ? sel : '');
         set('lens', ln !== 'first' ? ln : '');
+        set('tabs', tabsRef.current.join(','));
         // a tag's graph names its owner, so the address works in another browser too (user request)
         if (tag && !u.searchParams.get('u') && me.get().user) u.searchParams.set('u', me.get().user);
         const href = u.href.replace(/%2C/g, ','); // the list of ids stays readable
@@ -738,7 +744,17 @@ export const GraphPage = () => {
     };
     const selectedRef = useRef(selected), lensRef = useRef(lens);
     selectedRef.current = selected; lensRef.current = lens;
-    useEffect(() => { if (res) keepAddress(); }, [selected, lens, res !== null]);
+    useEffect(() => { if (res) keepAddress(); }, [selected, lens, tabs, res !== null]);
+    // a paper selected gets its tab (the oldest goes past TABS_MAX)
+    useEffect(() => {
+        const n = gRef.current && selected && gRef.current.nodes.get(selected);
+        if (!n || n.ghost || selected === pid || tabs.includes(selected)) return;
+        setTabs(t => [...t, selected].slice(-TABS_MAX));
+    }, [selected, res !== null]);
+    const closeTab = id => {
+        setTabs(t => t.filter(x => x !== id));
+        if (selected === id) setSelected(pid || null);
+    };
 
     // a new center: a new graph, with the papers the address says were spread out (all fetched before the
     // layout starts, merged in their order, so the same address gives the same graph)
@@ -747,6 +763,7 @@ export const GraphPage = () => {
         gRef.current = new Graph(pid, graphKey + '\n' + open.join(','));
         gRef.current.spread = spread;
         opened.current = [];
+        setTabs((url.searchParams.get('tabs') || '').split(',').filter(Boolean).slice(0, TABS_MAX));
         fitted.current = true;
         setRes(null); setError(''); setSelected(url.searchParams.get('sel') || pid || null); setActionError('');
         if (!pid && !tag) return undefined;
@@ -1003,13 +1020,22 @@ export const GraphPage = () => {
                 </div>` : null}
             </div>
             ${res && g ? html`<aside class="graph-side">
+                <div class="graph-tabs graph-papertabs" role="tablist" aria-label="the papers you looked at">
+                    <button type="button" role="tab" aria-selected=${!selected || selected === pid}
+                        title=${tag ? 'the tag as a whole' : 'the paper this graph is about'}
+                        onClick=${() => setSelected(pid || null)}>${tag ? (tag === 'all' ? 'All tags' : tag) : short(center ? center.title || pid : pid, 26)}</button>
+                    ${tabs.filter(id => g.nodes.has(id)).map(id => html`<span key=${id} class="graph-ptab">
+                        <button type="button" role="tab" aria-selected=${selected === id} title=${g.nodes.get(id).title || id}
+                            onClick=${() => setSelected(id)}>${short(g.nodes.get(id).title || id, 26)}</button>
+                        <button type="button" class="graph-ptab-x" aria-label=${'close the tab of ' + (g.nodes.get(id).title || id)}
+                            title="close this tab" onClick=${() => closeTab(id)}>×</button></span>`)}
+                </div>
                 ${sel ? html`<${Selected} n=${sel} res=${res} m=${m} queue=${queue} cited=${cited} out=${out} busy=${busy} error=${actionError}
                     onExpand=${expand} onAnalyze=${analyze} isCenter=${sel.id === pid} />` : null}
                 <div class="card graph-top graph-lens">
-                    <div class="graph-lenses" role="tablist">
+                    <div class="graph-tabs" role="tablist" aria-label="questions about the selected paper">
                         ${Object.entries(LENSES).map(([key, [name, text]]) => html`<button key=${key} type="button" role="tab"
-                            aria-selected=${lens === key} class=${'btn btn-small' + (lens === key ? ' btn-primary' : '')} title=${text}
-                            onClick=${() => setLens(key)}>${name}</button>`)}
+                            aria-selected=${lens === key} title=${text} onClick=${() => setLens(key)}>${name}</button>`)}
                     </div>
                     <p class="muted small">${subject ? LENSES[lens][1] : TAG_LENSES[lens]}</p>
                     ${picks.length ? html`<ol>${picks.map(({ n, why }) => html`<li key=${n.id} class=${n.ghost ? 'ghost' : ''}>

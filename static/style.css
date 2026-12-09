@@ -106,6 +106,12 @@ h1 { font-size: 18px; margin: 0 0 12px; }
 #header nav { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 18px; font-size: 15px; }
 #header nav a { opacity: .9; white-space: nowrap; }
 #header nav a:hover { opacity: 1; text-decoration: none; }
+/* a visitor's view of what logged-in users have: grayed out, a popover on hover or tap says what it is */
+.nav-locked { position: relative; padding: 0; border: 0; background: none; font: inherit; color: var(--accent-text); cursor: help; white-space: nowrap; }
+.nav-locked-label { opacity: .45; }
+.nav-locked:hover .nav-locked-label, .nav-locked:focus .nav-locked-label { opacity: .6; }
+.nav-locked .navpop { left: auto; right: 0; font-weight: 400; }
+.nav-locked:hover .navpop, .nav-locked:focus .navpop { display: block; }
 .nav-user { font-weight: 600; max-width: 12ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ---------------------------------------------------------------------------

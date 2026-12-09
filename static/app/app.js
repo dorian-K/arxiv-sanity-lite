@@ -37,6 +37,21 @@ const trackHeight = header => {
     else window.addEventListener('resize', set);
 };
 
+// what logged-in users have in the header, shown to visitors too but grayed out: a hover or tap
+// (which focuses it) opens a popover saying what it is and that it needs an account (user request)
+const LOCKED = [
+    ['to read', 'To read: the papers you saved and haven\'t marked as read yet, across all your tags.'],
+    ['digest', 'Digest: every week, the best new papers for each of your tags, by email if you like, with one-click votes.'],
+    ['add', 'Add: save papers to a tag by their link (arXiv, ACL Anthology, PMLR, CVF, NeurIPS, …), many at once.'],
+    ['✈ offline', 'Offline: keep your papers and their PDFs on this device, to read without a network (on a plane).'],
+];
+const Locked = ({ label, text }) => html`
+    <button type="button" class="nav-locked" aria-disabled="true" aria-description=${text + ' Log in to use it.'}
+            onClick=${e => e.currentTarget.focus()}>
+        <span class="nav-locked-label">${label}</span>
+        <span class="tabpop navpop" role="tooltip">${text} <b>Log in to use it.</b></span>
+    </button>`;
+
 const Header = ({ m }) => {
     const n = unsynced.use();
     return html`
@@ -46,6 +61,7 @@ const Header = ({ m }) => {
             <a href="/?rank=time" class="nav-secondary" title="every paper, newest first">newest</a>
             <a href="/agents" title="how to use this site with Claude and other AI agents">agents</a>
             ${m.user ? html`<a href="/?rank=unread&tags=all" title="saved papers you haven't marked as read">to read</a><a href="/digest">digest</a>` : null}
+            ${!m.user ? LOCKED.map(([label, text]) => html`<${Locked} key=${label} label=${label} text=${text} />`) : null}
             ${m.user && !m.readonly ? html`<a href="/import" title="add papers by arXiv link">add</a>` : null}
             ${m.user && !m.readonly ? html`<a href="/offline" title="keep your papers and their PDFs on this device, for reading without a network (on a plane)">✈ offline</a>` : null}
             <a href="/profile" class=${m.user ? 'nav-user' : 'nav-login'} title=${m.readonly ? 'read-only view' : null}>

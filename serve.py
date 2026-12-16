@@ -2059,11 +2059,13 @@ def ui_stats():
     context['latest_paper'] = tstr(tarr.max()) if len(tarr) else 'N/A'
     tnow = time.time()
     context['new_papers'] = [(h, int((tarr > tnow - h * 3600).sum())) for h in (1, 6, 12, 24, 48, 72, 96)]
-    try:  # statistics only
-        context['users'], context['active_users'] = db.count_users(tnow - STATS_ACTIVE_DAYS * 86400)
-        context['active_days'] = STATS_ACTIVE_DAYS
-    except Exception as e:
-        print("counting users failed: %s" % (e,))
+    # how many accounts: only for those logged in (user request); a read-only view into a public profile is anyone's
+    if g.user and not g.readonly:
+        try:  # statistics only
+            context['users'], context['active_users'] = db.count_users(tnow - STATS_ACTIVE_DAYS * 86400)
+            context['active_days'] = STATS_ACTIVE_DAYS
+        except Exception as e:
+            print("counting users failed: %s" % (e,))
 
     # how long pages took over the last day, every worker together (aslite/metrics.py)
     try:

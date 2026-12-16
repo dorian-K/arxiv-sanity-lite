@@ -800,6 +800,9 @@ def test_stats_show_page_speed_and_background_work(client, corpus):
     db.put_job('embed', 12.0, papers=8, left=400)
     stats = client.get('/ui/stats').get_json()
     assert (stats['users'], stats['active_users']) == (1, 1)
+    client.post('/logout')
+    assert 'users' not in client.get('/ui/stats').get_json()
+    login(client)
     labels = [p['label'] for p in stats['pages']['user']]
     for label in ('Search', 'Vote: save', 'Recommendations', 'Training a model (after a vote, or while a page waits)'):
         assert label in labels

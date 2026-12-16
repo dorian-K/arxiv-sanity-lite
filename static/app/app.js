@@ -87,10 +87,11 @@ const Icon = ({ name }) => html`<svg class="nav-icon" viewBox="0 0 24 24" fill="
     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]()}</svg>`;
 
 // which tab is the page on screen (none for pages without one): / is home (For you for users with tags,
-// the newest papers for visitors), except for the lists that have a tab of their own
-const currentTab = url => {
+// the newest papers for visitors, who therefore get no newest tab: it was the same list), except for the
+// lists that have a tab of their own
+const currentTab = (url, m) => {
     const p = url.pathname, rank = url.searchParams.get('rank');
-    if (p === '/') return rank === 'time' ? 'newest' : rank === 'unread' ? 'toread' : 'home';
+    if (p === '/') return rank === 'time' && m.user ? 'newest' : rank === 'unread' ? 'toread' : 'home';
     return { '/agents': 'agents', '/digest': 'digest', '/import': 'add', '/offline': 'offline' }[p] || null;
 };
 const Tab = ({ name, href, label, title, cls, on }) => html`
@@ -132,7 +133,7 @@ const ThemeToggle = () => {
 const Header = ({ m }) => {
     const n = unsynced.use();
     const url = location.use();
-    const on = currentTab(url);
+    const on = currentTab(url, m);
     useEffect(() => fitHeader(tracked), [m.user, m.readonly, n]);
     return html`
     <header id="header" ref=${trackHeader}>
@@ -144,7 +145,7 @@ const Header = ({ m }) => {
             ${m.user ? html`
                 <${Tab} name="toread" href="/?rank=unread&tags=all" label="to read" title="saved papers you haven't marked as read" on=${on} />
                 <${Tab} name="digest" href="/digest" label="digest" title="every week, the best new papers for each of your tags" on=${on} />` : null}
-            <${Tab} name="newest" href="/?rank=time" cls="nav-secondary" label="newest" title="every paper, newest first" on=${on} />
+            ${m.user ? html`<${Tab} name="newest" href="/?rank=time" cls="nav-secondary" label="newest" title="every paper, newest first" on=${on} />` : null}
             ${!m.user ? LOCKED.map(([icon, label, text]) => html`<${Locked} key=${icon} icon=${icon} label=${label} text=${text} />`) : null}
             ${m.user && !m.readonly ? html`
                 <${Tab} name="add" href="/import" label="add" title="add papers by arXiv link" on=${on} />

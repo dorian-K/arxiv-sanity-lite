@@ -41,13 +41,15 @@ const trackHeight = header => {
 // or tapping one opens a popover saying what it is, with a link to log in or sign up (user request). The
 // popover sits beside the button, not in it (a button's content may be clipped), and a tap keeps it open
 // until a tap elsewhere, so its link can be tapped (focus alone closed it first on touch screens)
-const LOCKED = [ // one short line each (user: the popover was too verbose)
-    ['toread', 'to read', 'Papers you saved and haven\'t read yet.'],
-    ['digest', 'digest', 'The best new papers for your tags, every week.'],
-    ['add', 'add', 'Add papers by link.'],
-    ['offline', 'offline', 'Your papers and PDFs, on this device.'],
-];
-const Locked = ({ icon, label, text }) => {
+const LOCKED = { // one short line each (user: the popover was too verbose)
+    home: 'Recommendations for your tags.',
+    toread: 'Papers you saved and haven\'t read yet.',
+    digest: 'The best new papers for your tags, every week.',
+    add: 'Add papers by link.',
+    offline: 'Your papers and PDFs, on this device.',
+};
+const Locked = ({ icon, label, cls }) => {
+    const text = LOCKED[icon];
     const [open, setOpen] = useState(false);
     const ref = useRef(null);
     useEffect(() => {
@@ -60,7 +62,7 @@ const Locked = ({ icon, label, text }) => {
     }, [open]);
     const id = 'locked-' + icon;
     return html`
-    <span class=${'nav-locked' + (open ? ' open' : '')} ref=${ref}>
+    <span class=${'nav-locked' + (cls ? ' ' + cls : '') + (open ? ' open' : '')} ref=${ref}>
         <button type="button" class="nav-locked-tab" aria-disabled="true" aria-expanded=${open} aria-describedby=${id}
                 onClick=${() => setOpen(o => !o)}>
             <span class="nav-locked-label"><${Icon} name=${icon} /><span>${label}</span></span>
@@ -86,12 +88,11 @@ const ICONS = { // functions: a fresh vnode per use
 const Icon = ({ name }) => html`<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]()}</svg>`;
 
-// which tab is the page on screen (none for pages without one): / is home (For you for users with tags,
-// the newest papers for visitors, who therefore get no newest tab: it was the same list), except for the
-// lists that have a tab of their own
+// which tab is the page on screen (none for pages without one). / is home for users (For you); for
+// visitors it is the newest papers, so their home tab is grayed out (user) and / marks newest
 const currentTab = (url, m) => {
     const p = url.pathname, rank = url.searchParams.get('rank');
-    if (p === '/') return rank === 'time' && m.user ? 'newest' : rank === 'unread' ? 'toread' : 'home';
+    if (p === '/') return !m.user || rank === 'time' ? 'newest' : rank === 'unread' ? 'toread' : 'home';
     return { '/agents': 'agents', '/digest': 'digest', '/import': 'add', '/offline': 'offline' }[p] || null;
 };
 const Tab = ({ name, href, label, title, cls, on }) => html`
@@ -140,13 +141,17 @@ const Header = ({ m }) => {
         <a href="/" id="home-link">Arxiv <span>Resanity</span></a>
         <nav>
             <span class="nav-links">
-            <${Tab} name="home" href="/" label="home" on=${on}
-                title=${m.user ? 'the home page: the best recent papers for your tags (For you), your tags and searches' : 'the home page: the newest papers, and search'} />
             ${m.user ? html`
+                <${Tab} name="home" href="/" label="home" title="the best recent papers for your tags (For you), your tags and searches" on=${on} />
                 <${Tab} name="toread" href="/?rank=unread&tags=all" label="to read" title="saved papers you haven't marked as read" on=${on} />
-                <${Tab} name="digest" href="/digest" label="digest" title="every week, the best new papers for each of your tags" on=${on} />` : null}
-            ${m.user ? html`<${Tab} name="newest" href="/?rank=time" cls="nav-secondary" label="newest" title="every paper, newest first" on=${on} />` : null}
-            ${!m.user ? LOCKED.map(([icon, label, text]) => html`<${Locked} key=${icon} icon=${icon} label=${label} text=${text} />`) : null}
+                <${Tab} name="digest" href="/digest" label="digest" title="every week, the best new papers for each of your tags" on=${on} />
+                <${Tab} name="newest" href="/?rank=time" cls="nav-secondary" label="newest" title="every paper, newest first" on=${on} />` : html`
+                <${Locked} icon="home" label="home" />
+                <${Locked} icon="toread" label="to read" />
+                <${Locked} icon="digest" label="digest" />
+                <${Tab} name="newest" href="/" label="newest" title="every paper, newest first, and search" on=${on} />
+                <${Locked} icon="add" label="add" cls="nav-secondary" />
+                <${Locked} icon="offline" label="offline" />`}
             ${m.user && !m.readonly ? html`
                 <${Tab} name="add" href="/import" label="add" title="add papers by arXiv link" on=${on} />
                 <${Tab} name="offline" href="/offline" label="offline" title="keep your papers and their PDFs on this device, for reading without a network (on a plane)" on=${on} />` : null}

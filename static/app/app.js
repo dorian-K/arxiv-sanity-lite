@@ -7,7 +7,7 @@ import { ListPage, listPath } from 'app/list';
 import { DigestPage, InspectPage, StatsPage, TextPage } from 'app/pages';
 import { ProfilePage, ImportPage, AgentsPage, HistoryPage } from 'app/account';
 import { GraphPage } from 'app/graph';
-import { OfflinePage } from 'app/offline';
+import { OfflinePage, autoUpdate } from 'app/offline';
 import { ReaderPage } from 'app/reader';
 
 const PAGES = {
@@ -90,16 +90,20 @@ const Header = ({ m }) => {
     <header id="header" ref=${trackHeader}>
         <a href="/" id="home-link">Arxiv <span>Resanity</span></a>
         <nav>
+            <span class="nav-links">
             <a href="/?rank=time" class="nav-secondary" title="every paper, newest first">newest</a>
             <a href="/agents" title="how to use this site with Claude and other AI agents">agents</a>
             ${m.user ? html`<a href="/?rank=unread&tags=all" title="saved papers you haven't marked as read">to read</a><a href="/digest">digest</a>` : null}
             ${!m.user ? LOCKED.map(([label, text]) => html`<${Locked} key=${label} label=${label} text=${text} />`) : null}
             ${m.user && !m.readonly ? html`<a href="/import" title="add papers by arXiv link">add</a>` : null}
             ${m.user && !m.readonly ? html`<a href="/offline" title="keep your papers and their PDFs on this device, for reading without a network (on a plane)">✈ offline</a>` : null}
+            </span>
+            <span class="nav-me">
             <a href="/profile" class=${m.user ? 'nav-user' : 'nav-login'} title=${m.readonly ? 'read-only view' : null}>
                 ${m.readonly ? '👁 ' + m.user : m.user || 'log in'}</a>
             <${ThemeToggle} />
             ${n ? html`<a href="/offline" class="nav-unsynced" title="changes made offline, sent when the server can be reached">⟳ ${n} to send</a>` : null}
+            </span>
         </nav>
     </header>`;
 };
@@ -191,7 +195,9 @@ api('/ui/me').then(m => {
     rememberMe(m);
     if (started) me.set(m);
     else start(m);
-    if (m.user && !m.readonly) flushChanges();
+    // changes made offline go out first; then an old offline pack is brought up to date, a little after
+    // the page has what it needs (offline.js autoUpdate)
+    if (m.user && !m.readonly) flushChanges().catch(() => {}).then(() => setTimeout(() => autoUpdate().catch(() => {}), 4000));
 }).catch(() => {
     clearTimeout(slowStart);
     const m = lastMe();

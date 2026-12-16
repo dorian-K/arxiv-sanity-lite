@@ -85,7 +85,17 @@ h1 { font-size: 18px; margin: 0 0 12px; }
 #header a { color: var(--accent-text); }
 #home-link { font-weight: 700; font-size: 18px; letter-spacing: -.01em; white-space: nowrap; }
 #home-link span { font-weight: 400; opacity: .85; }
-#header nav { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 18px; font-size: 15px; }
+#header nav { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px 18px; font-size: 15px; }
+#header .nav-links, #header .nav-me { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; }
+/* phones: the name, you and the theme toggle on one line, the pages on a line of their own under them,
+   spread across it (user: the links wrapped into a ragged block beside the name) */
+@media (max-width: 720px) {
+    #header { flex-wrap: wrap; row-gap: 6px; padding-top: 8px; padding-bottom: 8px; }
+    #header nav { display: contents; }
+    #home-link { margin-right: auto; }
+    #header .nav-me { gap: 4px 14px; }
+    #header .nav-links { order: 2; flex: 1 0 100%; flex-wrap: nowrap; justify-content: space-between; gap: 10px; overflow-x: auto; scrollbar-width: none; }
+}
 #header nav a { opacity: .9; white-space: nowrap; }
 #header nav a:hover { opacity: 1; text-decoration: none; }
 .theme-toggle { padding: 0 2px; border: 0; background: none; color: var(--accent-text); font: inherit; font-size: 17px; line-height: 1; opacity: .9; cursor: pointer; }
@@ -504,7 +514,7 @@ textarea.form-control {
 
 @media (max-width: 600px) {
     body { font-size: 15px; }
-    #header nav { gap: 4px 12px; font-size: 14px; }
+    #header nav, #header .nav-links, #header .nav-me { font-size: 14px; }
     .rel_paper, .card { padding: 14px; border-radius: 8px; }
     .rel_title { font-size: 17px; }
     .rel_img { display: none; }
@@ -566,7 +576,7 @@ label.check input { margin-top: 3px; width: 18px; height: 18px; flex: none; }
 .muted.small { font-size: 13px; margin: 10px 0 0; }
 @media (max-width: 380px) {
     #home-link { font-size: 16px; }
-    #header nav { gap: 4px 10px; font-size: 13px; }
+    #header .nav-links, #header .nav-me { font-size: 13px; }
     .nav-user { max-width: 8ch; }
 }
 
@@ -881,6 +891,14 @@ body:has(.graph-page) #header { padding-left: 16px; padding-right: 16px; }
 .pack-pdfs .hint { flex-basis: 100%; font-size: 12px; color: var(--muted); }
 .pack-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
 .pack-progress { font-size: 14px; display: grid; gap: 3px; margin: 8px 0; }
+.pack-bar { display: grid; grid-template-columns: 1fr; gap: 1px; }
+.pack-bar progress { width: 100%; height: 8px; accent-color: var(--accent); }
+.pack-compact h2 { margin: 0 0 2px; }
+.pack-head { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; }
+.pack-head .btn { flex: none; }
+.pack-settings { margin-top: 6px; }
+.pack-settings summary { cursor: pointer; color: var(--muted); font-size: 14px; }
+.pack-settings[open] summary { margin-bottom: 6px; }
 .pack-progress .form-error { margin: 4px 0 0; }
 .pack-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); margin-right: 7px; vertical-align: 1px; animation: pack-pulse 1.4s ease-in-out infinite; }
 @keyframes pack-pulse { 50% { opacity: .25; } }

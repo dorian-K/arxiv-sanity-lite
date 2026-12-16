@@ -130,20 +130,33 @@ const setOpt = (k, v) => {
 
 const patchJob = d => job.set({ ...(job.get() || {}), ...d });
 
-async function getReady() {
+// one update at a time across the site's tabs (each opened tab would otherwise update on its own, and
+// download the same PDFs side by side)
+async function getReady(auto) {
     if (job.get() && job.get().running) return;
-    job.set({ running: true, step: 'Putting your papers together…' });
+    if (!navigator.locks) return prepare(auto);
+    return navigator.locks.request('resanity-pack', { ifAvailable: true }, lock => (lock ? prepare(auto)
+        : auto ? null : patchJob({ note: 'Another tab of this site is updating the papers on this device already.' })));
+}
+
+async function prepare(auto) {
+    if (auto && Date.now() / 1000 - ((await readPack()) || { made: 0 }).made < AUTO_UPDATE_S) return; // another tab just did
+    job.set({ running: true, auto: !!auto, resumed: true, step: 'Getting your latest lists' });
     try {
         if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
         const pack = await api(PACK_URL);
         const old = await readPack();
         await savePack(pack);
         // the site itself, and cards that look the same offline: thumbnails and the math typesetting
-        patchJob({ step: 'Saving the site and thumbnails…' });
+        patchJob({ step: 'Saving the site and thumbnails' });
         await keepApp(pack.warm);
         const c = await caches.open(PACK);
         const thumbs = allPapers(pack).map(p => p.thumb_url).filter(Boolean);
-        await Promise.all(thumbs.map(u => fetch(u).then(r => r.ok && c.put(u, r)).catch(() => {})));
+        let done = 0;
+        patchJob({ overall: { done, total: thumbs.length, what: 'thumbnails' } });
+        // those on the device already aren't asked for again
+        await Promise.all(thumbs.map(u => c.match(u).then(had => had || fetch(u).then(r => r.ok && c.put(u, r)))
+            .catch(() => {}).finally(() => patchJob({ overall: { done: ++done, total: thumbs.length, what: 'thumbnails' } }))));
         // PDFs and thumbnails of the papers no longer in the pack (read, out of the digest) leave the device
         if (old) {
             const keep = new Set(allPapers(pack).map(p => p.id));
@@ -155,10 +168,25 @@ async function getReady() {
             }
         }
         await Promise.all([summaries(pack), pdfs(pack)]);
-        patchJob({ running: false, step: '' });
+        patchJob({ running: false, step: '', file: null });
     } catch (e) {
-        patchJob({ running: false, step: '', error: e.message });
+        patchJob({ running: false, step: '', file: null, error: e.message });
     }
+}
+
+// the pack is kept up to date on its own while there is a network (user: "why doesnt it just
+// automatically get everything ready for offline when im still online?"): when the site is opened and
+// the pack is older than AUTO_UPDATE_S. only a pack the user made once (the first is their choice: it
+// takes room on the device), never on a connection that asks to save data, and what is on the device
+// already isn't downloaded again
+const AUTO_UPDATE_S = 6 * 3600;
+export async function autoUpdate() {
+    const m = me.get();
+    if (!hasCaches() || !m || !m.user || m.readonly || offline.get() || (job.get() && job.get().running)) return;
+    if (navigator.connection && navigator.connection.saveData) return;
+    const pack = await readPack();
+    if (!pack || Date.now() / 1000 - pack.made < AUTO_UPDATE_S) return;
+    await getReady(true);
 }
 
 // the app's html and every file it loads, into sw.js's caches: written here, so they are there even
@@ -228,13 +256,13 @@ export async function lighten(pids, inPack) {
     for (const [i, pid] of pids.entries()) {
         const r = await c.match(pdfPath(pid));
         if (!r || !inPack.has(pid)) { await c.delete(pdfPath(pid)); continue; }
-        const head = `Making light copies of the PDFs you no longer need in full: ${i + 1} of ${pids.length}`;
-        patchJob({ step: head + '…' });
+        const head = 'Making light copies of the PDFs you no longer need in full';
+        patchJob({ step: head, overall: { done: i, total: pids.length, what: 'light copies' }, file: null });
         const bytes = new Uint8Array(await r.arrayBuffer());
         let light = null, small = false;
         try {
             shrinkPdf = shrinkPdf || (await import('app/shrink')).shrinkPdf;
-            const got = await shrinkPdf(bytes, { progress: t => patchJob({ step: `${head} (${t})…` }) });
+            const got = await shrinkPdf(bytes, { progress: t => patchJob({ step: `${head} (${t})` }) });
             if (got === 'not smaller') small = true; // compact already: it is its own light copy, whatever its size
             else light = got;
         } catch (e) { /* kept as it is if it is small, else let go of */ }
@@ -261,10 +289,11 @@ export async function lighten(pids, inPack) {
     }
 }
 
-// one PDF from the server into the pack, its progress told as it comes in; throws with what went wrong
-async function savePdf(c, pid, size, say) {
-    const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), PDF_TIMEOUT);
+// one PDF from the server into the pack, its progress told as it comes in; throws with what went wrong.
+// ctl aborts it (a PDF no longer wanted, the pack removed); it also gives up after PDF_TIMEOUT
+async function savePdf(c, pid, size, say, ctl) {
+    const timer = setTimeout(() => { pdfLoop.timedOut = true; ctl.abort(); }, PDF_TIMEOUT);
+    say(0, size || 0);
     try {
         // no-store: past sw.js, which would answer with the light copy on the device
         const r = await fetch(pdfPath(pid), { signal: ctl.signal, cache: 'no-store' });
@@ -293,18 +322,40 @@ const pdfProblem = e =>
     : e.name === 'AbortError' ? `A PDF took over ${PDF_TIMEOUT / 60000} minutes to download; the connection may be too slow. It is tried again.`
     : `A PDF couldn't be saved on this device (${e.message}). It is tried again.`;
 
-let pdfRun = 0; // a newer download loop ends the older one
+// the one loop that downloads PDFs to the device. whoever wants PDFs (an update, the page picking up
+// where the last visit stopped) only hands it the set it wants: the loop goes on with that, so no PDF
+// is ever downloaded twice at once, and one already coming in is finished if it is still wanted (user:
+// pressing "Update for offline" during a download looked like it broke it off; it used to start a second
+// loop, which downloaded the PDF in flight once more)
+const pdfLoop = { want: null, until: 0, running: null, current: null, ctl: null, wake: null, timedOut: false, tries: {} };
 
-// asks the server how far these papers' PDFs are, every PDF_POLL ms, and copies the ready ones to
-// the device, one at a time, until none is left (a PDF that fails DEVICE_TRIES times is given up)
-export async function downloadPdfs(pids) {
-    const run = ++pdfRun;
+// asks the server how far these papers' PDFs are, every PDF_POLL ms, and copies the ready ones to the
+// device, one at a time, until none is left (a PDF that fails DEVICE_TRIES times is given up).
+// resolves once the loop has nothing left to do
+export function downloadPdfs(pids) {
+    pdfLoop.want = pids;
+    pdfLoop.until = Date.now() + PDF_POLL_FOR;
+    if (pdfLoop.current && !pids.includes(pdfLoop.current)) pdfLoop.ctl.abort();
+    if (pdfLoop.wake) pdfLoop.wake();
+    if (!pdfLoop.running) pdfLoop.running = runPdfs().finally(() => { pdfLoop.running = null; });
+    return pdfLoop.running;
+}
+
+// the loop ends, the PDF coming in is let go of (the pack is being removed)
+function stopPdfs() {
+    pdfLoop.want = null;
+    if (pdfLoop.ctl) pdfLoop.ctl.abort();
+    if (pdfLoop.wake) pdfLoop.wake();
+}
+
+async function runPdfs() {
     const c = await caches.open(PACK);
-    const tries = {};
-    const until = Date.now() + PDF_POLL_FOR;
+    const tries = pdfLoop.tries;
     for (;;) {
+        const pids = pdfLoop.want;
+        if (!pids) return;
         const res = await api('/ui/offline/pdfs?pids=' + encodeURIComponent(pids.join(',')));
-        if (run !== pdfRun) return;
+        if (pdfLoop.want !== pids) continue; // another set meanwhile: asked about that one
         const have = await pdfsOnDevice();
         const count = st => pids.filter(p => res.pdfs[p] === st).length;
         const full = p => have.get(p) === 'full'; // a light copy is replaced by the full PDF
@@ -315,39 +366,46 @@ export async function downloadPdfs(pids) {
             wait: res.wait,
         });
         const todo = pids.filter(due);
-        for (const [i, pid] of todo.entries()) {
-            if (run !== pdfRun) return;
+        for (const pid of todo) {
+            if (pdfLoop.want !== pids) break; // a new set: on with that one
             const size = (res.sizes || {})[pid];
-            const head = `Downloading PDF ${i + 1} of ${todo.length} to this device`;
-            patchJob({ pdfs: state(), step: `${head}${size ? ` (${mb(size)})` : ''}…` });
+            const st = state();
+            patchJob({ pdfs: st, overall: { done: st.device, total: st.total, what: 'PDFs on this device' },
+                step: 'Downloading PDFs to this device', file: { got: 0, total: size || 0 } });
             tries[pid] = (tries[pid] || 0) + 1;
+            pdfLoop.current = pid; pdfLoop.ctl = new AbortController(); pdfLoop.timedOut = false;
             try {
-                await savePdf(c, pid, size, (got, total) => run === pdfRun && patchJob({
-                    step: `${head}: ${total ? `${Math.min(100, Math.round(100 * got / total))}% of ${mb(total)}` : mb(got)}…`,
-                }));
+                await savePdf(c, pid, size, (got, total) => patchJob({ file: { got, total } }), pdfLoop.ctl);
                 have.set(pid, 'full');
                 patchJob({ pdfError: '' });
             } catch (e) {
+                if (e.name === 'AbortError' && !pdfLoop.timedOut) { tries[pid]--; continue; } // not wanted any more
                 patchJob({ pdfError: pdfProblem(e) });
                 if (e.name === 'QuotaExceededError') for (const p of pids) tries[p] = DEVICE_TRIES; // no use trying the rest
+            } finally {
+                pdfLoop.current = null;
             }
         }
+        if (pdfLoop.want !== pids) continue; // a new set: on with that one at once
         const st = state();
-        patchJob({ pdfs: st, step: st.waiting ? 'The server is fetching PDFs…' : '' });
+        patchJob({ pdfs: st, overall: { done: st.device, total: st.total, what: 'PDFs on this device' }, file: null,
+            step: st.waiting ? 'Waiting for the server to fetch the rest' : '' });
         await updatePack(pk => allPapers(pk).forEach(p => { if (res.pdfs[p.id] !== undefined) p.offline_pdf = res.pdfs[p.id]; }));
-        if (!st.waiting && !pids.some(due)) return;
-        if (Date.now() > until) {
+        if (!st.waiting && !pids.some(due)) { if (pdfLoop.want === pids) pdfLoop.want = null; return; }
+        if (Date.now() > pdfLoop.until) {
             patchJob({ step: `The server hasn't got ${st.waiting} of the PDFs yet. “Update for offline” later asks again.` });
+            pdfLoop.want = null;
             return;
         }
-        await sleep(PDF_POLL);
-        if (run !== pdfRun) return;
+        // until the next look, or at once when a new set comes in
+        await new Promise(r => { const t = setTimeout(r, PDF_POLL); pdfLoop.wake = () => { clearTimeout(t); r(); }; });
+        pdfLoop.wake = null;
     }
 }
 
 async function removePack() {
     if (!hasCaches()) return;
-    pdfRun++; // the download loop stops
+    stopPdfs();
     // and the server stops fetching PDFs for a pack that is gone
     api('/offline/pdfs', { pids: '' }, { keep: true }).catch(() => {});
     await caches.delete(PACK);
@@ -365,23 +423,36 @@ const ago = t => {
 const kinds = (m, kind) => [...m.values()].filter(k => k === kind).length;
 const mb = n => (n / 1e6 < 10 ? (n / 1e6).toFixed(1) : Math.round(n / 1e6)) + ' MB';
 
+// what an update is doing: a line saying what, a bar for the work as a whole (PDFs on the device of
+// those wanted, or thumbnails, light copies) and one for the PDF coming in (user: "two progress bars")
+const Bar = ({ value, max, label }) => html`<div class="pack-bar">
+    <progress value=${max ? value : undefined} max=${max || 1} aria-label=${label}></progress>
+    <span class="muted small">${label}</span>
+</div>`;
+
 const Progress = ({ j }) => {
     if (!j) return null;
-    const p = j.pdfs;
+    const p = j.pdfs, o = j.overall, f = j.file;
+    const busy = j.running || f || (p && p.waiting);
     return html`<div class="pack-progress" role="status">
-        ${j.step ? html`<div><span class="pack-dot" aria-hidden="true"></span>${j.step}</div>` : null}
-        ${j.summaries ? html`<div>AI summaries: ${j.summaries[0]} of ${j.summaries[1]} ready</div>` : null}
-        ${p ? html`<div>PDFs on this device: ${p.device} of ${p.total}
-            ${p.waiting ? html`, ${p.waiting} still being fetched (about ${Math.max(1, Math.round(p.wait / 60))} min; arXiv wants one request every 15 seconds)` : ''}
-            ${p.failed ? html`, ${p.failed} not available` : ''}
-            ${p.stuck ? html`, ${p.stuck} couldn't be saved here (press the button to try again)` : ''}</div>` : null}
+        ${j.step ? html`<div>${busy ? html`<span class="pack-dot" aria-hidden="true"></span>` : null}${j.step}${j.auto && j.running ? ' (updating on its own)' : ''}</div>` : null}
+        ${o && busy ? html`<${Bar} value=${o.done} max=${o.total} label=${`${o.done} of ${o.total} ${o.what}`} />` : null}
+        ${f ? html`<${Bar} value=${f.got} max=${f.total} label=${`this PDF: ${f.total ? `${mb(f.got)} of ${mb(f.total)}` : mb(f.got)}`} />` : null}
+        ${j.summaries && j.summaries[0] < j.summaries[1] ? html`<div class="muted small">AI summaries: ${j.summaries[0]} of ${j.summaries[1]} ready</div>` : null}
+        ${p && (p.waiting || p.failed || p.stuck) ? html`<div class="muted small">
+            ${[p.waiting ? `${p.waiting} PDFs still being fetched by the server (about ${Math.max(1, Math.round(p.wait / 60))} min: arXiv wants one request every 15 s)` : '',
+               p.failed ? `${p.failed} not available` : '',
+               p.stuck ? `${p.stuck} couldn't be saved here (Update tries again)` : ''].filter(Boolean).join('; ')}.
+            ${p.waiting ? ' Whatever is ready comes onto the device while the site is open.' : ''}</div>` : null}
         ${j.pdfError ? html`<p class="form-error">${j.pdfError}</p>` : null}
-        ${p && p.waiting ? html`<div class="muted">Keep this page open, or come back later: whatever is ready is downloaded when you open it.</div>` : null}
-        ${j.note ? html`<div class="muted">${j.note}</div>` : null}
+        ${j.note ? html`<div class="muted small">${j.note}</div>` : null}
         ${j.error ? html`<p class="form-error">${j.error}</p>` : null}
     </div>`;
 };
 
+// the top of the page. before the first pack: what it is for, and the button. after: one status line, the
+// progress, Update, and the settings folded away (user: the page was mostly this card on a phone, the
+// papers far below)
 const Prepare = ({ pack, onDevice }) => {
     const j = job.use();
     const o = opts.use();
@@ -390,13 +461,8 @@ const Prepare = ({ pack, onDevice }) => {
         if (navigator.storage && navigator.storage.estimate) navigator.storage.estimate().then(e => setUsage(e.usage)).catch(() => {});
     }, [pack, onDevice.size]);
     const running = j && j.running;
-    return html`<section class="card pack-prepare">
-        <h2>Reading offline</h2>
-        <p>Before a flight, get your papers onto this device: what is in To read, your latest digest and the best of For you,
-            with their AI summaries and PDFs. They open here without a network; votes, read marks and notes you make
-            offline are sent once you are back online.</p>
-        ${pack ? html`<p class="pack-status">On this device: ${mainPapers(pack).length} papers from ${ago(pack.made)},
-            ${kinds(onDevice, 'full')} PDFs${kinds(onDevice, 'light') ? `, ${kinds(onDevice, 'light')} light copies of PDFs you're done with` : ''}${usage ? html` (${mb(usage)} in all)` : null}.</p>` : null}
+    const full = kinds(onDevice, 'full'), light = kinds(onDevice, 'light');
+    const settings = html`
         ${pack && pack.pdfs_on === false ? null : html`
         <fieldset class="pack-pdfs" title="the PDFs of these lists are downloaded to this device">
             <legend>PDFs for</legend>
@@ -404,15 +470,42 @@ const Prepare = ({ pack, onDevice }) => {
                 onChange=${e => setOpt(k, e.target.checked)} /> ${label}</label>`)}
             <span class="hint">at most ${pack ? pack.pdf_max : 60} at a time; papers you've read leave the device when you update, making room; arXiv is asked for one every 15 s, so many take a while</span>
         </fieldset>`}
-        <div class="pack-actions">
-            <button class="btn btn-primary" disabled=${running} onClick=${getReady}
-                    title="fetch the papers, their summaries and PDFs onto this device">${pack ? 'Update for offline' : 'Get ready for offline'}</button>
-            ${pack ? html`<button class="btn" disabled=${running} onClick=${() => confirm('Remove the papers and PDFs from this device?') && removePack()}
-                    title="frees the space on this device; nothing on your account changes">Remove from this device</button>` : null}
+        <p class="hint">Tip: add this site to your home screen, so the browser keeps the papers (Safari deletes a site's data
+            after a week unused otherwise). The server keeps the PDFs ${pack ? pack.keep_days : 7} days, for you only.</p>`;
+    const update = html`<button class="btn btn-primary" disabled=${running} onClick=${() => getReady(false)}
+        title=${pack ? "fetch your latest lists now, and the PDFs and summaries not on this device yet; downloads under way carry on, nothing is fetched twice"
+            : 'fetch the papers, their summaries and PDFs onto this device'}>${running ? 'Updating…' : pack ? 'Update now' : 'Get ready for offline'}</button>`;
+    if (!pack) {
+        return html`<section class="card pack-prepare">
+            <h2>Reading offline</h2>
+            <p>Before a flight, get your papers onto this device: what is in To read, your latest digest and the best of For you,
+                with their AI summaries and PDFs. They open here without a network; votes, read marks and notes you make
+                offline are sent once you are back online. Once they are here, they are kept up to date whenever you open
+                the site online.</p>
+            ${settings}
+            <div class="pack-actions">${update}</div>
+            <${Progress} j=${j} />
+        </section>`;
+    }
+    const status = [`${mainPapers(pack).length} papers`, `${full} PDFs`, light ? `${light} light copies` : '', usage ? mb(usage) : ''].filter(Boolean).join(' · ');
+    return html`<section class="card pack-prepare pack-compact">
+        <div class="pack-head">
+            <div>
+                <h2>Reading offline</h2>
+                <div class="muted small" title="the papers, summaries and PDFs on this device; light copies are smaller versions of PDFs you're done with">
+                    On this device: ${status}</div>
+                <div class="muted small" title=${`kept up to date on its own when you open the site online and the papers are over ${AUTO_UPDATE_S / 3600} hours old (not on a connection set to save data)`}>
+                    Updated ${ago(pack.made)}; updates on its own every ${AUTO_UPDATE_S / 3600} h while you're online</div>
+            </div>
+            ${update}
         </div>
         <${Progress} j=${j} />
-        <p class="hint">Tip: add this site to your home screen, so the browser keeps the pack (Safari deletes a site's data
-            after a week unused otherwise). The server keeps the PDFs ${pack ? pack.keep_days : 7} days, for you only.</p>
+        <details class="pack-settings">
+            <summary title="which PDFs to keep on this device, and removing everything">Settings</summary>
+            ${settings}
+            <button class="btn" disabled=${running} onClick=${() => confirm('Remove the papers and PDFs from this device?') && removePack()}
+                title="frees the space on this device; nothing on your account changes">Remove from this device</button>
+        </details>
     </section>`;
 };
 
@@ -669,10 +762,12 @@ export const OfflinePage = () => {
         if (pack === undefined) return;
         pdfsOnDevice().then(setOnDevice);
         pageReady();
-        // PDFs that were still being fetched: downloaded now
-        // (and ready ones that didn't make it to the device yet)
+        // an old pack is updated (autoUpdate); else PDFs that were still being fetched are downloaded now
+        // (and ready ones that didn't make it to the device yet), handed to the one download loop
         if (pack && !isOffline && !(j && j.running) && !(j && j.resumed) && m.user) {
             patchJob({ resumed: true });
+            if (Date.now() / 1000 - pack.made >= AUTO_UPDATE_S) { autoUpdate(); return; }
+            if (pdfLoop.running) return;
             pdfsOnDevice().then(have => {
                 const left = allPapers(pack)
                     .filter(p => p.offline_pdf === 'waiting' || (p.offline_pdf === 'ready' && have.get(p.id) !== 'full'))

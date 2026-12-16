@@ -87,17 +87,41 @@ h1 { font-size: 18px; margin: 0 0 12px; }
 #home-link span { font-weight: 400; opacity: .85; }
 #header nav { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px 18px; font-size: 15px; }
 #header .nav-links, #header .nav-me { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; }
-/* phones: the name, you and the theme toggle on one line, the pages on a line of their own under them,
-   spread across it (user: the links wrapped into a ragged block beside the name) */
-@media (max-width: 720px) {
-    #header { flex-wrap: wrap; row-gap: 6px; padding-top: 8px; padding-bottom: 8px; }
-    #header nav { display: contents; }
-    #home-link { margin-right: auto; }
-    #header .nav-me { gap: 4px 14px; }
-    #header .nav-links { order: 2; flex: 1 0 100%; flex-wrap: nowrap; justify-content: space-between; gap: 10px; overflow-x: auto; scrollbar-width: none; }
-}
 #header nav a { opacity: .9; white-space: nowrap; }
 #header nav a:hover { opacity: 1; text-decoration: none; }
+#header nav a:focus-visible, #header .nav-locked:focus-visible { outline: 2px solid var(--accent-text); outline-offset: -2px; }
+/* the pages are folder tabs on the header's bottom edge (user's pick): an icon and the name, a light
+   background on hover, and the current page's tab in the page's colour, opening into it */
+#header { padding-bottom: 0; align-items: flex-end; }
+#home-link, #header .nav-me { align-self: center; padding-bottom: 10px; }
+#header .nav-links { align-self: flex-end; align-items: flex-end; gap: 0 4px; }
+#header .nav-tab, .nav-locked-label { display: flex; align-items: center; justify-content: center; gap: 6px; }
+#header .nav-tab, #header .nav-locked { padding: 7px 11px 9px; border-radius: 10px 10px 0 0; }
+#header nav .nav-tab { opacity: .82; }
+#header nav .nav-tab:hover { opacity: 1; background: rgba(255, 255, 255, .1); }
+#header nav .nav-tab[aria-current="page"] { opacity: 1; font-weight: 600; background: var(--bg); color: var(--text); }
+.nav-icon { width: 17px; height: 17px; flex: none; }
+#header .nav-user[aria-current="page"] { text-decoration: underline; text-underline-offset: 4px; text-decoration-thickness: 2px; }
+/* between phones and wide screens: one row still, the icon above the name so the tabs fit */
+@media (min-width: 721px) and (max-width: 960px) {
+    #header .nav-tab, .nav-locked-label { flex-direction: column; gap: 2px; }
+    #header .nav-tab, #header .nav-locked { padding: 6px 8px 6px; font-size: 12px; }
+    #header .nav-links { gap: 0 2px; }
+}
+/* phones: the name, you and the theme toggle on one line, the pages on a line of their own under them,
+   spread across it as a tab bar, the icon above the name (user: the links wrapped into a ragged block
+   beside the name) */
+@media (max-width: 720px) {
+    #header { flex-wrap: wrap; row-gap: 4px; padding-top: 8px; }
+    #header nav { display: contents; }
+    #home-link { margin-right: auto; }
+    #home-link, #header .nav-me { padding-bottom: 0; }
+    #header .nav-me { gap: 4px 14px; }
+    #header .nav-links { order: 2; flex: 1 0 100%; flex-wrap: nowrap; justify-content: space-between; gap: 2px; margin: 0 -8px; overflow-x: auto; scrollbar-width: none; }
+    #header .nav-links > * { flex: 1 1 0; min-width: 0; }
+    #header .nav-tab, .nav-locked-label { flex-direction: column; gap: 3px; }
+    #header .nav-tab, #header .nav-locked { padding: 6px 2px 7px; font-size: 12px; }
+}
 .theme-toggle { padding: 0 2px; border: 0; background: none; color: var(--accent-text); font: inherit; font-size: 17px; line-height: 1; opacity: .9; cursor: pointer; }
 .theme-toggle:hover { opacity: 1; }
 /* a visitor's view of what logged-in users have: grayed out, a popover on hover or tap says what it is */
@@ -514,7 +538,7 @@ textarea.form-control {
 
 @media (max-width: 600px) {
     body { font-size: 15px; }
-    #header nav, #header .nav-links, #header .nav-me { font-size: 14px; }
+    #header nav, #header .nav-me { font-size: 14px; }
     .rel_paper, .card { padding: 14px; border-radius: 8px; }
     .rel_title { font-size: 17px; }
     .rel_img { display: none; }
@@ -576,7 +600,7 @@ label.check input { margin-top: 3px; width: 18px; height: 18px; flex: none; }
 .muted.small { font-size: 13px; margin: 10px 0 0; }
 @media (max-width: 380px) {
     #home-link { font-size: 16px; }
-    #header .nav-links, #header .nav-me { font-size: 13px; }
+    #header .nav-me { font-size: 13px; }
     .nav-user { max-width: 8ch; }
 }
 

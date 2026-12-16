@@ -40,17 +40,41 @@ const trackHeight = header => {
 // what logged-in users have in the header, shown to visitors too but grayed out: a hover or tap
 // (which focuses it) opens a popover saying what it is and that it needs an account (user request)
 const LOCKED = [
-    ['to read', 'To read: the papers you saved and haven\'t marked as read yet, across all your tags.'],
-    ['digest', 'Digest: every week, the best new papers for each of your tags, by email if you like, with one-click votes.'],
-    ['add', 'Add: save papers to a tag by their link (arXiv, OpenReview, conference proceedings, …), many at once.'],
-    ['✈ offline', 'Offline: keep your papers and their PDFs on this device, to read without a network (on a plane).'],
+    ['toread', 'to read', 'To read: the papers you saved and haven\'t marked as read yet, across all your tags.'],
+    ['digest', 'digest', 'Digest: every week, the best new papers for each of your tags, by email if you like, with one-click votes.'],
+    ['add', 'add', 'Add: save papers to a tag by their link (arXiv, OpenReview, conference proceedings, …), many at once.'],
+    ['offline', 'offline', 'Offline: keep your papers and their PDFs on this device, to read without a network (on a plane).'],
 ];
-const Locked = ({ label, text }) => html`
+const Locked = ({ icon, label, text }) => html`
     <button type="button" class="nav-locked" aria-disabled="true" aria-description=${text + ' Log in to use it.'}
             onClick=${e => e.currentTarget.focus()}>
-        <span class="nav-locked-label">${label}</span>
+        <span class="nav-locked-label"><${Icon} name=${icon} /><span>${label}</span></span>
         <span class="tabpop navpop" role="tooltip">${text} <b>Log in to use it.</b></span>
     </button>`;
+
+// the header's pages are folder tabs (user's pick of several designs): each with a line icon, the current
+// page's tab in the page's colour, opening into it. Icons are drawn here, not loaded (no third parties,
+// and the same on every device, which text symbols aren't)
+const ICONS = { // functions: a fresh vnode per use
+    newest: () => html`<circle cx="12" cy="12" r="8" /><path d="M12 8v4l3 2" />`,
+    agents: () => html`<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" /><path d="M18.5 15.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z" />`,
+    toread: () => html`<path d="M7 4h10v16l-5-3.5L7 20z" />`,
+    digest: () => html`<rect x="4" y="6" width="16" height="12" rx="2" /><path d="M4 8l8 5 8-5" />`,
+    add: () => html`<path d="M12 5v14M5 12h14" />`,
+    offline: () => html`<path d="M3 13l18-7-5 15-3-6z" /><path d="M13 15l3-3" />`,
+};
+const Icon = ({ name }) => html`<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+    stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]()}</svg>`;
+
+// which tab is the page on screen (none for other pages: the site's name is the way home)
+const currentTab = url => {
+    const p = url.pathname, rank = url.searchParams.get('rank');
+    if (p === '/') return rank === 'time' ? 'newest' : rank === 'unread' ? 'toread' : null;
+    return { '/agents': 'agents', '/digest': 'digest', '/import': 'add', '/offline': 'offline' }[p] || null;
+};
+const Tab = ({ name, href, label, title, cls, on }) => html`
+    <a href=${href} class=${'nav-tab' + (cls ? ' ' + cls : '')} title=${title} aria-current=${on === name ? 'page' : null}>
+        <${Icon} name=${name} /><span>${label}</span></a>`;
 
 // light or dark: a click shows the other one and keeps the choice in this browser; a choice equal to
 // the system's is forgotten, so the page follows the system again (user request: an easier way than
@@ -86,20 +110,23 @@ const ThemeToggle = () => {
 
 const Header = ({ m }) => {
     const n = unsynced.use();
+    const url = location.use();
+    const on = currentTab(url);
     return html`
     <header id="header" ref=${trackHeader}>
         <a href="/" id="home-link">Arxiv <span>Resanity</span></a>
         <nav>
             <span class="nav-links">
-            <a href="/?rank=time" class="nav-secondary" title="every paper, newest first">newest</a>
-            <a href="/agents" title="how to use this site with Claude and other AI agents">agents</a>
-            ${m.user ? html`<a href="/?rank=unread&tags=all" title="saved papers you haven't marked as read">to read</a><a href="/digest">digest</a>` : null}
-            ${!m.user ? LOCKED.map(([label, text]) => html`<${Locked} key=${label} label=${label} text=${text} />`) : null}
-            ${m.user && !m.readonly ? html`<a href="/import" title="add papers by arXiv link">add</a>` : null}
-            ${m.user && !m.readonly ? html`<a href="/offline" title="keep your papers and their PDFs on this device, for reading without a network (on a plane)">✈ offline</a>` : null}
+            <${Tab} name="newest" href="/?rank=time" cls="nav-secondary" label="newest" title="every paper, newest first" on=${on} />
+            <${Tab} name="agents" href="/agents" label="agents" title="how to use this site with Claude and other AI agents" on=${on} />
+            ${m.user ? html`<${Tab} name="toread" href="/?rank=unread&tags=all" label="to read" title="saved papers you haven't marked as read" on=${on} />
+                <${Tab} name="digest" href="/digest" label="digest" title="every week, the best new papers for each of your tags" on=${on} />` : null}
+            ${!m.user ? LOCKED.map(([icon, label, text]) => html`<${Locked} key=${icon} icon=${icon} label=${label} text=${text} />`) : null}
+            ${m.user && !m.readonly ? html`<${Tab} name="add" href="/import" label="add" title="add papers by arXiv link" on=${on} />` : null}
+            ${m.user && !m.readonly ? html`<${Tab} name="offline" href="/offline" label="offline" title="keep your papers and their PDFs on this device, for reading without a network (on a plane)" on=${on} />` : null}
             </span>
             <span class="nav-me">
-            <a href="/profile" class=${m.user ? 'nav-user' : 'nav-login'} title=${m.readonly ? 'read-only view' : null}>
+            <a href="/profile" class=${m.user ? 'nav-user' : 'nav-login'} aria-current=${url.pathname === '/profile' ? 'page' : null} title=${m.readonly ? 'read-only view' : null}>
                 ${m.readonly ? '👁 ' + m.user : m.user || 'log in'}</a>
             <${ThemeToggle} />
             ${n ? html`<a href="/offline" class="nav-unsynced" title="changes made offline, sent when the server can be reached">⟳ ${n} to send</a>` : null}

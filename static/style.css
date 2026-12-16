@@ -99,7 +99,7 @@ h1 { font-size: 18px; margin: 0 0 12px; }
 #header .nav-tab, #header .nav-locked { padding: 7px 8px 9px; border-radius: 10px 10px 0 0; }
 #header nav .nav-tab { opacity: .82; }
 #header nav .nav-tab:hover { opacity: 1; background: rgba(255, 255, 255, .1); }
-#header nav .nav-tab[aria-current="page"] { opacity: 1; font-weight: 600; background: var(--bg); color: var(--text); }
+#header nav .nav-tab[aria-current="page"] { opacity: 1; background: var(--bg); color: var(--text); }
 .nav-icon { width: 17px; height: 17px; flex: none; }
 #header .nav-user[aria-current="page"] { text-decoration: underline; text-underline-offset: 4px; text-decoration-thickness: 2px; }
 /* above phones the header is one row: when the tabs with the icon beside the name don't fit (narrow

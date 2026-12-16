@@ -85,7 +85,7 @@ h1 { font-size: 18px; margin: 0 0 12px; }
 #header a { color: var(--accent-text); }
 #home-link { font-weight: 700; font-size: 18px; letter-spacing: -.01em; white-space: nowrap; }
 #home-link span { font-weight: 400; opacity: .85; }
-#header nav { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px 18px; font-size: 15px; }
+#header nav { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px 14px; font-size: 15px; }
 #header .nav-links, #header .nav-me { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; }
 #header nav a { opacity: .9; white-space: nowrap; }
 #header nav a:hover { opacity: 1; text-decoration: none; }
@@ -94,19 +94,21 @@ h1 { font-size: 18px; margin: 0 0 12px; }
    background on hover, and the current page's tab in the page's colour, opening into it */
 #header { padding-bottom: 0; align-items: flex-end; }
 #home-link, #header .nav-me { align-self: center; padding-bottom: 10px; }
-#header .nav-links { align-self: flex-end; align-items: flex-end; gap: 0 4px; }
-#header .nav-tab, .nav-locked-label { display: flex; align-items: center; justify-content: center; gap: 6px; }
-#header .nav-tab, #header .nav-locked { padding: 7px 11px 9px; border-radius: 10px 10px 0 0; }
+#header .nav-links { align-self: flex-end; align-items: flex-end; gap: 0 1px; }
+#header .nav-tab, .nav-locked-label { display: flex; align-items: center; justify-content: center; gap: 5px; }
+#header .nav-tab, #header .nav-locked { padding: 7px 8px 9px; border-radius: 10px 10px 0 0; }
 #header nav .nav-tab { opacity: .82; }
 #header nav .nav-tab:hover { opacity: 1; background: rgba(255, 255, 255, .1); }
 #header nav .nav-tab[aria-current="page"] { opacity: 1; font-weight: 600; background: var(--bg); color: var(--text); }
 .nav-icon { width: 17px; height: 17px; flex: none; }
 #header .nav-user[aria-current="page"] { text-decoration: underline; text-underline-offset: 4px; text-decoration-thickness: 2px; }
-/* between phones and wide screens: one row still, the icon above the name so the tabs fit */
-@media (min-width: 721px) and (max-width: 960px) {
-    #header .nav-tab, .nav-locked-label { flex-direction: column; gap: 2px; }
-    #header .nav-tab, #header .nav-locked { padding: 6px 8px 6px; font-size: 12px; }
-    #header .nav-links { gap: 0 2px; }
+/* above phones the header is one row: when the tabs with the icon beside the name don't fit (narrow
+   windows, a long user name, "to send"), app.js's fitHeader sets .nav-stacked: the icon above the name */
+@media (min-width: 721px) {
+    #header > *, #header nav > * { flex: none; }
+    #header nav { flex-wrap: nowrap; }
+    #header.nav-stacked .nav-tab, #header.nav-stacked .nav-locked-label { flex-direction: column; gap: 2px; }
+    #header.nav-stacked .nav-tab, #header.nav-stacked .nav-locked { padding: 6px 7px 6px; font-size: 12px; }
 }
 /* phones: the name, you and the theme toggle on one line, the pages on a line of their own under them,
    spread across it as a tab bar, the icon above the name (user: the links wrapped into a ragged block
@@ -585,7 +587,7 @@ textarea.form-control {
 #footer { padding: 24px 16px 32px; text-align: center; font-size: 14px; color: var(--muted); }
 .footer-mobile { display: none; }
 @media (max-width: 480px) {
-    .nav-secondary { display: none; }
+    #header .nav-secondary { display: none; }
     .footer-mobile { display: inline; }
 }
 

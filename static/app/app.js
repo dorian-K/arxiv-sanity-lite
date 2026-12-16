@@ -38,24 +38,29 @@ const trackHeight = header => {
 };
 
 // what logged-in users have in the header, shown to visitors too but grayed out: a hover or tap
-// (which focuses it) opens a popover saying what it is and that it needs an account (user request)
+// (which focuses it) opens a popover saying what it is and that it needs an account (user request).
+// On small phones one tab less (.nav-secondary): Newest for users (For you is their home), add for visitors
 const LOCKED = [
+    ['foryou', 'for you', 'For you: the best recent papers for you, learned from the papers you save to your tags; the home page once you have tags.'],
     ['toread', 'to read', 'To read: the papers you saved and haven\'t marked as read yet, across all your tags.'],
     ['digest', 'digest', 'Digest: every week, the best new papers for each of your tags, by email if you like, with one-click votes.'],
     ['add', 'add', 'Add: save papers to a tag by their link (arXiv, OpenReview, conference proceedings, …), many at once.'],
     ['offline', 'offline', 'Offline: keep your papers and their PDFs on this device, to read without a network (on a plane).'],
 ];
 const Locked = ({ icon, label, text }) => html`
-    <button type="button" class="nav-locked" aria-disabled="true" aria-description=${text + ' Log in to use it.'}
+    <button type="button" class=${'nav-locked' + (icon === 'add' ? ' nav-secondary' : '')} aria-disabled="true" aria-description=${text + ' Log in to use it.'}
             onClick=${e => e.currentTarget.focus()}>
         <span class="nav-locked-label"><${Icon} name=${icon} /><span>${label}</span></span>
         <span class="tabpop navpop" role="tooltip">${text} <b>Log in to use it.</b></span>
     </button>`;
 
+// the header's pages are folder tabs, in the order they're used: the user's own lists (For you, the home
+// page; To read; the digest), then everything new, then tools (add, offline), then help (agents)
 // the header's pages are folder tabs (user's pick of several designs): each with a line icon, the current
 // page's tab in the page's colour, opening into it. Icons are drawn here, not loaded (no third parties,
 // and the same on every device, which text symbols aren't)
 const ICONS = { // functions: a fresh vnode per use
+    foryou: () => html`<path d="M4 11l8-7 8 7" /><path d="M6 9.5V20h12V9.5" /><path d="M10 20v-5h4v5" />`,
     newest: () => html`<circle cx="12" cy="12" r="8" /><path d="M12 8v4l3 2" />`,
     agents: () => html`<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" /><path d="M18.5 15.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z" />`,
     toread: () => html`<path d="M7 4h10v16l-5-3.5L7 20z" />`,
@@ -66,10 +71,11 @@ const ICONS = { // functions: a fresh vnode per use
 const Icon = ({ name }) => html`<svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]()}</svg>`;
 
-// which tab is the page on screen (none for other pages: the site's name is the way home)
-const currentTab = url => {
-    const p = url.pathname, rank = url.searchParams.get('rank');
-    if (p === '/') return rank === 'time' ? 'newest' : rank === 'unread' ? 'toread' : null;
+// which tab is the page on screen (none for pages without one). The bare / is For you for logged-in
+// users (their lists, searches and tags are on that page too), Newest for visitors (serve.py's default)
+const currentTab = (url, m) => {
+    const p = url.pathname, rank = url.searchParams.get('rank') || (m.user ? 'tags' : 'time');
+    if (p === '/') return rank === 'time' ? 'newest' : rank === 'unread' ? 'toread' : m.user ? 'foryou' : null;
     return { '/agents': 'agents', '/digest': 'digest', '/import': 'add', '/offline': 'offline' }[p] || null;
 };
 const Tab = ({ name, href, label, title, cls, on }) => html`
@@ -111,19 +117,23 @@ const ThemeToggle = () => {
 const Header = ({ m }) => {
     const n = unsynced.use();
     const url = location.use();
-    const on = currentTab(url);
+    const on = currentTab(url, m);
+    useEffect(() => fitHeader(tracked), [m.user, m.readonly, n]);
     return html`
     <header id="header" ref=${trackHeader}>
         <a href="/" id="home-link">Arxiv <span>Resanity</span></a>
         <nav>
             <span class="nav-links">
-            <${Tab} name="newest" href="/?rank=time" cls="nav-secondary" label="newest" title="every paper, newest first" on=${on} />
-            <${Tab} name="agents" href="/agents" label="agents" title="how to use this site with Claude and other AI agents" on=${on} />
-            ${m.user ? html`<${Tab} name="toread" href="/?rank=unread&tags=all" label="to read" title="saved papers you haven't marked as read" on=${on} />
+            ${m.user ? html`
+                <${Tab} name="foryou" href="/" label="for you" title="the best recent papers for your tags (the home page)" on=${on} />
+                <${Tab} name="toread" href="/?rank=unread&tags=all" label="to read" title="saved papers you haven't marked as read" on=${on} />
                 <${Tab} name="digest" href="/digest" label="digest" title="every week, the best new papers for each of your tags" on=${on} />` : null}
+            <${Tab} name="newest" href="/?rank=time" cls=${m.user ? 'nav-secondary' : null} label="newest" title="every paper, newest first" on=${on} />
             ${!m.user ? LOCKED.map(([icon, label, text]) => html`<${Locked} key=${icon} icon=${icon} label=${label} text=${text} />`) : null}
-            ${m.user && !m.readonly ? html`<${Tab} name="add" href="/import" label="add" title="add papers by arXiv link" on=${on} />` : null}
-            ${m.user && !m.readonly ? html`<${Tab} name="offline" href="/offline" label="offline" title="keep your papers and their PDFs on this device, for reading without a network (on a plane)" on=${on} />` : null}
+            ${m.user && !m.readonly ? html`
+                <${Tab} name="add" href="/import" label="add" title="add papers by arXiv link" on=${on} />
+                <${Tab} name="offline" href="/offline" label="offline" title="keep your papers and their PDFs on this device, for reading without a network (on a plane)" on=${on} />` : null}
+            <${Tab} name="agents" href="/agents" label="agents" title="how to use this site with Claude and other AI agents" on=${on} />
             </span>
             <span class="nav-me">
             <a href="/profile" class=${m.user ? 'nav-user' : 'nav-login'} aria-current=${url.pathname === '/profile' ? 'page' : null} title=${m.readonly ? 'read-only view' : null}>
@@ -135,8 +145,22 @@ const Header = ({ m }) => {
     </header>`;
 };
 
-let tracked = false;
-const trackHeader = elt => { if (elt && !tracked) { tracked = true; trackHeight(elt); } };
+// one row above phones: the tabs show the icon above the name when the row doesn't fit with it beside
+// (it depends on the user's name and the "to send" note, not only on the window, so it's measured)
+const WIDE = window.matchMedia('(min-width: 721px)');
+const fitHeader = header => {
+    if (!header) return;
+    header.classList.remove('nav-stacked');
+    if (WIDE.matches && header.scrollWidth > header.clientWidth) header.classList.add('nav-stacked');
+};
+let tracked = null;
+const trackHeader = elt => {
+    if (!elt || tracked === elt) return;
+    tracked = elt;
+    trackHeight(elt);
+    fitHeader(elt);
+    window.addEventListener('resize', () => fitHeader(elt));
+};
 
 const Footer = () => html`
     <footer id="footer">

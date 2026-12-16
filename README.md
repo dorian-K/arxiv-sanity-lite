@@ -17,7 +17,7 @@ It started as a fork of Andrej Karpathy's [arxiv-sanity-lite](https://github.com
 - **For AI agents.** Claude and other agents can search, rank and manage your reading list through an MCP connector.
 - **Private.** No trackers and no third-party requests, built to EU privacy law.
 
-![Citation graph of a tag](docs/graph.jpg)
+![Citation graph of a paper: what it builds on (blue) and what came after it (orange)](docs/graph.jpg)
 
 <p align="center"><img src="docs/phone.jpg" width="300" alt="On a phone, in dark mode"></p>
 

@@ -89,14 +89,14 @@ h1 { font-size: 18px; margin: 0 0 12px; }
 #header .nav-links, #header .nav-me { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; }
 #header nav a { opacity: .9; white-space: nowrap; }
 #header nav a:hover { opacity: 1; text-decoration: none; }
-#header nav a:focus-visible, #header .nav-locked:focus-visible { outline: 2px solid var(--accent-text); outline-offset: -2px; }
+#header nav a:focus-visible, #header .nav-locked-tab:focus-visible { outline: 2px solid var(--accent-text); outline-offset: -2px; }
 /* the pages are folder tabs on the header's bottom edge (user's pick): an icon and the name, a light
    background on hover, and the current page's tab in the page's colour, opening into it */
 #header { padding-bottom: 0; align-items: flex-end; }
 #home-link, #header .nav-me { align-self: center; padding-bottom: 10px; }
 #header .nav-links { align-self: flex-end; align-items: flex-end; gap: 0 1px; }
 #header .nav-tab, .nav-locked-label { display: flex; align-items: center; justify-content: center; gap: 5px; }
-#header .nav-tab, #header .nav-locked { padding: 7px 8px 9px; border-radius: 10px 10px 0 0; }
+#header .nav-tab, #header .nav-locked-tab { padding: 7px 8px 9px; border-radius: 10px 10px 0 0; }
 #header nav .nav-tab { opacity: .82; }
 #header nav .nav-tab:hover { opacity: 1; background: rgba(255, 255, 255, .1); }
 #header nav .nav-tab[aria-current="page"] { opacity: 1; background: var(--bg); color: var(--text); }
@@ -108,7 +108,7 @@ h1 { font-size: 18px; margin: 0 0 12px; }
     #header > *, #header nav > * { flex: none; }
     #header nav { flex-wrap: nowrap; }
     #header.nav-stacked .nav-tab, #header.nav-stacked .nav-locked-label { flex-direction: column; gap: 2px; }
-    #header.nav-stacked .nav-tab, #header.nav-stacked .nav-locked { padding: 6px 7px 6px; font-size: 12px; }
+    #header.nav-stacked .nav-tab, #header.nav-stacked .nav-locked-tab { padding: 6px 7px 6px; font-size: 12px; }
 }
 /* phones: the name, you and the theme toggle on one line, the pages on a line of their own under them,
    spread across it as a tab bar, the icon above the name (user: the links wrapped into a ragged block
@@ -119,19 +119,27 @@ h1 { font-size: 18px; margin: 0 0 12px; }
     #home-link { margin-right: auto; }
     #home-link, #header .nav-me { padding-bottom: 0; }
     #header .nav-me { gap: 4px 14px; }
-    #header .nav-links { order: 2; flex: 1 0 100%; flex-wrap: nowrap; justify-content: space-between; gap: 2px; margin: 0 -8px; overflow-x: auto; scrollbar-width: none; }
+    #header .nav-links { order: 2; flex: 1 0 100%; flex-wrap: nowrap; justify-content: space-between; gap: 2px; margin: 0 -8px; }
     #header .nav-links > * { flex: 1 1 0; min-width: 0; }
     #header .nav-tab, .nav-locked-label { flex-direction: column; gap: 3px; }
-    #header .nav-tab, #header .nav-locked { padding: 6px 2px 7px; font-size: 12px; }
+    #header .nav-tab, #header .nav-locked-tab { padding: 6px 2px 7px; font-size: 12px; }
+    /* the popover spans the header's width under it, not one tab's (the header is its containing block) */
+    #header .nav-locked { position: static; }
+    #header .nav-locked .navpop { left: 8px; right: 8px; width: auto; max-width: none; }
 }
 .theme-toggle { padding: 0 2px; border: 0; background: none; color: var(--accent-text); font: inherit; font-size: 17px; line-height: 1; opacity: .9; cursor: pointer; }
 .theme-toggle:hover { opacity: 1; }
 /* a visitor's view of what logged-in users have: grayed out, a popover on hover or tap says what it is */
-.nav-locked { position: relative; padding: 0; border: 0; background: none; font: inherit; color: var(--accent-text); cursor: help; white-space: nowrap; }
+.nav-locked { position: relative; display: flex; }
+.nav-locked-tab { flex: 1; border: 0; background: none; font: inherit; color: var(--accent-text); cursor: help; white-space: nowrap; }
 .nav-locked-label { opacity: .45; }
-.nav-locked:hover .nav-locked-label, .nav-locked:focus .nav-locked-label { opacity: .6; }
-.nav-locked .navpop { left: auto; right: 0; font-weight: 400; }
-.nav-locked:hover .navpop, .nav-locked:focus .navpop { display: block; }
+.nav-locked-tab:hover .nav-locked-label, .nav-locked.open .nav-locked-label { opacity: .65; }
+.nav-locked .navpop { top: 100%; left: auto; right: 0; font-weight: 400; font-size: 14px; }
+#header .navpop a { color: var(--link); font-weight: 600; }
+/* shown at once, hidden only after a moment, so the mouse can cross over to the popover's link */
+.nav-locked .navpop { display: block; visibility: hidden; opacity: 0; transition: opacity .12s .3s, visibility 0s .42s; }
+@media (hover: hover) { .nav-locked:hover .navpop { visibility: visible; opacity: 1; transition: opacity .12s, visibility 0s; } }
+.nav-locked.open .navpop { visibility: visible; opacity: 1; transition: opacity .12s, visibility 0s; }
 .nav-user { font-weight: 600; max-width: 12ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* ---------------------------------------------------------------------------

@@ -37,20 +37,38 @@ const trackHeight = header => {
     else window.addEventListener('resize', set);
 };
 
-// what logged-in users have in the header, shown to visitors too but grayed out: a hover or tap
-// (which focuses it) opens a popover saying what it is and that it needs an account (user request).
+// what logged-in users have in the header, shown to visitors too but grayed out: hovering (with a mouse)
+// or tapping one opens a popover saying what it is, with a link to log in or sign up (user request). The
+// popover sits beside the button, not in it (a button's content may be clipped), and a tap keeps it open
+// until a tap elsewhere, so its link can be tapped (focus alone closed it first on touch screens)
 const LOCKED = [
     ['toread', 'to read', 'To read: the papers you saved and haven\'t marked as read yet, across all your tags.'],
     ['digest', 'digest', 'Digest: every week, the best new papers for each of your tags, by email if you like, with one-click votes.'],
     ['add', 'add', 'Add: save papers to a tag by their link (arXiv, OpenReview, conference proceedings, …), many at once.'],
     ['offline', 'offline', 'Offline: keep your papers and their PDFs on this device, to read without a network (on a plane).'],
 ];
-const Locked = ({ icon, label, text }) => html`
-    <button type="button" class="nav-locked" aria-disabled="true" aria-description=${text + ' Log in to use it.'}
-            onClick=${e => e.currentTarget.focus()}>
-        <span class="nav-locked-label"><${Icon} name=${icon} /><span>${label}</span></span>
-        <span class="tabpop navpop" role="tooltip">${text} <b>Log in to use it.</b></span>
-    </button>`;
+const Locked = ({ icon, label, text }) => {
+    const [open, setOpen] = useState(false);
+    const ref = useRef(null);
+    useEffect(() => {
+        if (!open) return undefined;
+        const away = e => { if (ref.current && !ref.current.contains(e.target)) setOpen(false); };
+        const esc = e => { if (e.key === 'Escape') setOpen(false); };
+        document.addEventListener('pointerdown', away);
+        document.addEventListener('keydown', esc);
+        return () => { document.removeEventListener('pointerdown', away); document.removeEventListener('keydown', esc); };
+    }, [open]);
+    const id = 'locked-' + icon;
+    return html`
+    <span class=${'nav-locked' + (open ? ' open' : '')} ref=${ref}>
+        <button type="button" class="nav-locked-tab" aria-disabled="true" aria-expanded=${open} aria-describedby=${id}
+                onClick=${() => setOpen(o => !o)}>
+            <span class="nav-locked-label"><${Icon} name=${icon} /><span>${label}</span></span>
+        </button>
+        <span class="tabpop navpop" role="tooltip" id=${id}>${text}${' '}
+            <a href="/profile" onClick=${() => setOpen(false)}>Log in or sign up</a> to use it.</span>
+    </span>`;
+};
 
 // the header's pages are folder tabs (user's pick of several designs), in the order they're used: home
 // (/), the user's own lists (To read, the digest), everything new, tools (add, offline), help (agents).

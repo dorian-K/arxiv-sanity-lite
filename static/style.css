@@ -134,7 +134,7 @@ h1 { font-size: 18px; margin: 0 0 12px; }
 .nav-locked-tab { flex: 1; border: 0; background: none; font: inherit; color: var(--accent-text); cursor: help; white-space: nowrap; }
 .nav-locked-label { opacity: .45; }
 .nav-locked-tab:hover .nav-locked-label, .nav-locked.open .nav-locked-label { opacity: .65; }
-.nav-locked .navpop { top: 100%; left: auto; right: 0; font-weight: 400; font-size: 14px; }
+.nav-locked .navpop { top: 100%; left: auto; right: 0; max-width: 240px; font-weight: 400; font-size: 14px; }
 #header .navpop a { color: var(--link); font-weight: 600; }
 /* shown at once, hidden only after a moment, so the mouse can cross over to the popover's link */
 .nav-locked .navpop { display: block; visibility: hidden; opacity: 0; transition: opacity .12s .3s, visibility 0s .42s; }

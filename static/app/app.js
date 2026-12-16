@@ -41,11 +41,11 @@ const trackHeight = header => {
 // or tapping one opens a popover saying what it is, with a link to log in or sign up (user request). The
 // popover sits beside the button, not in it (a button's content may be clipped), and a tap keeps it open
 // until a tap elsewhere, so its link can be tapped (focus alone closed it first on touch screens)
-const LOCKED = [
-    ['toread', 'to read', 'To read: the papers you saved and haven\'t marked as read yet, across all your tags.'],
-    ['digest', 'digest', 'Digest: every week, the best new papers for each of your tags, by email if you like, with one-click votes.'],
-    ['add', 'add', 'Add: save papers to a tag by their link (arXiv, OpenReview, conference proceedings, …), many at once.'],
-    ['offline', 'offline', 'Offline: keep your papers and their PDFs on this device, to read without a network (on a plane).'],
+const LOCKED = [ // one short line each (user: the popover was too verbose)
+    ['toread', 'to read', 'Papers you saved and haven\'t read yet.'],
+    ['digest', 'digest', 'The best new papers for your tags, every week.'],
+    ['add', 'add', 'Add papers by link.'],
+    ['offline', 'offline', 'Your papers and PDFs, on this device.'],
 ];
 const Locked = ({ icon, label, text }) => {
     const [open, setOpen] = useState(false);

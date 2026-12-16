@@ -147,27 +147,33 @@ async function prepare(auto) {
         const pack = await api(PACK_URL);
         const old = await readPack();
         await savePack(pack);
-        // the site itself, and cards that look the same offline: thumbnails and the math typesetting
-        patchJob({ step: 'Saving the site and thumbnails' });
-        await keepApp(pack.warm);
         const c = await caches.open(PACK);
         const thumbs = allPapers(pack).map(p => p.thumb_url).filter(Boolean);
-        let done = 0;
-        patchJob({ overall: { done, total: thumbs.length, what: 'thumbnails' } });
-        // those on the device already aren't asked for again
-        await Promise.all(thumbs.map(u => c.match(u).then(had => had || fetch(u).then(r => r.ok && c.put(u, r)))
-            .catch(() => {}).finally(() => patchJob({ overall: { done: ++done, total: thumbs.length, what: 'thumbnails' } }))));
-        // PDFs and thumbnails of the papers no longer in the pack (read, out of the digest) leave the device
+        // PDFs of the papers no longer in the pack (read, out of the digest) leave the device first: room
         if (old) {
             const keep = new Set(allPapers(pack).map(p => p.id));
-            for (const pid of (await pdfsOnDevice()).keys()) if (!keep.has(pid)) await c.delete(pdfPath(pid));
-            const keepThumbs = new Set(thumbs.map(u => new URL(u, window.location.href).pathname));
-            for (const req of await c.keys()) {
-                const path = new URL(req.url).pathname;
-                if (path.startsWith('/thumb/') && !keepThumbs.has(path)) await c.delete(req);
-            }
+            await Promise.all([...(await pdfsOnDevice()).keys()].filter(pid => !keep.has(pid)).map(pid => c.delete(pdfPath(pid))));
         }
-        await Promise.all([summaries(pack), pdfs(pack)]);
+        // then everything at once (user: "make sure we are not wasting any time there"): the site and the
+        // thumbnails, the summaries, and the PDFs, which download while old ones are made light copies
+        const site = async () => {
+            // the site itself, and cards that look the same offline: thumbnails and the math typesetting;
+            // what is on the device already isn't asked for again
+            await Promise.all([
+                keepApp(pack.warm),
+                ...thumbs.map(u => c.match(u).then(had => had || fetch(u).then(r => r.ok && c.put(u, r))).catch(() => {})),
+            ]);
+            if (old) { // and thumbnails of papers that left
+                const keepThumbs = new Set(thumbs.map(u => new URL(u, window.location.href).pathname));
+                const gone = (await c.keys()).filter(req => {
+                    const path = new URL(req.url).pathname;
+                    return path.startsWith('/thumb/') && !keepThumbs.has(path);
+                });
+                await Promise.all(gone.map(req => c.delete(req)));
+            }
+        };
+        patchJob({ step: 'Saving the site, thumbnails and PDFs' });
+        await Promise.all([site(), summaries(pack), pdfs(pack)]);
         patchJob({ running: false, step: '', file: null });
     } catch (e) {
         patchJob({ running: false, step: '', file: null, error: e.message });
@@ -243,9 +249,12 @@ async function pdfs(pack) {
     if (res.left_out) patchJob({ note: `${res.left_out} PDFs left out: at most ${pack.pdf_max} at a time.` });
     const keep = new Set(pids);
     const leaving = [...(await pdfsOnDevice())].filter(([pid, kind]) => kind === 'full' && !keep.has(pid)).map(([pid]) => pid);
-    await lighten(leaving, new Set(allPapers(pack).map(p => p.id)));
-    if (!pids.length) return;
-    await downloadPdfs(pids);
+    // the light copies are made (on this device's processor) while the new PDFs download (the network):
+    // neither waits for the other. a download that finds the device full waits for them (pdfLoop.freeing)
+    const freeing = lighten(leaving, new Set(allPapers(pack).map(p => p.id)))
+        .finally(() => { if (pdfLoop.freeing === freeing) pdfLoop.freeing = null; });
+    pdfLoop.freeing = freeing;
+    await Promise.all([freeing, pids.length ? downloadPdfs(pids) : null]);
 }
 
 // the full PDFs of papers that left the set: a light copy each if the paper is still in the pack
@@ -256,13 +265,12 @@ export async function lighten(pids, inPack) {
     for (const [i, pid] of pids.entries()) {
         const r = await c.match(pdfPath(pid));
         if (!r || !inPack.has(pid)) { await c.delete(pdfPath(pid)); continue; }
-        const head = 'Making light copies of the PDFs you no longer need in full';
-        patchJob({ step: head, overall: { done: i, total: pids.length, what: 'light copies' }, file: null });
+        patchJob({ light: { done: i, total: pids.length, step: '' } });
         const bytes = new Uint8Array(await r.arrayBuffer());
         let light = null, small = false;
         try {
             shrinkPdf = shrinkPdf || (await import('app/shrink')).shrinkPdf;
-            const got = await shrinkPdf(bytes, { progress: t => patchJob({ step: `${head} (${t})` }) });
+            const got = await shrinkPdf(bytes, { progress: t => patchJob({ light: { done: i, total: pids.length, step: t } }) });
             if (got === 'not smaller') small = true; // compact already: it is its own light copy, whatever its size
             else light = got;
         } catch (e) { /* kept as it is if it is small, else let go of */ }
@@ -275,6 +283,7 @@ export async function lighten(pids, inPack) {
             await c.put(pdfPath(pid), new Response(new Blob([out]), { headers }));
         } catch (e) { /* no room: it is gone, as it was before light copies */ }
     }
+    if (pids.length) patchJob({ light: null });
     let total = 0;
     const copies = [];
     for (const k of await c.keys()) {
@@ -327,7 +336,7 @@ const pdfProblem = e =>
 // is ever downloaded twice at once, and one already coming in is finished if it is still wanted (user:
 // pressing "Update for offline" during a download looked like it broke it off; it used to start a second
 // loop, which downloaded the PDF in flight once more)
-const pdfLoop = { want: null, until: 0, running: null, current: null, ctl: null, wake: null, timedOut: false, tries: {} };
+const pdfLoop = { freeing: null, want: null, until: 0, running: null, current: null, ctl: null, wake: null, timedOut: false, tries: {} };
 
 // asks the server how far these papers' PDFs are, every PDF_POLL ms, and copies the ready ones to the
 // device, one at a time, until none is left (a PDF that fails DEVICE_TRIES times is given up).
@@ -380,6 +389,11 @@ async function runPdfs() {
                 patchJob({ pdfError: '' });
             } catch (e) {
                 if (e.name === 'AbortError' && !pdfLoop.timedOut) { tries[pid]--; continue; } // not wanted any more
+                if (e.name === 'QuotaExceededError' && pdfLoop.freeing) { // light copies are still making room
+                    await pdfLoop.freeing.catch(() => {});
+                    tries[pid]--;
+                    continue;
+                }
                 patchJob({ pdfError: pdfProblem(e) });
                 if (e.name === 'QuotaExceededError') for (const p of pids) tries[p] = DEVICE_TRIES; // no use trying the rest
             } finally {
@@ -433,11 +447,12 @@ const Bar = ({ value, max, label }) => html`<div class="pack-bar">
 const Progress = ({ j }) => {
     if (!j) return null;
     const p = j.pdfs, o = j.overall, f = j.file;
-    const busy = j.running || f || (p && p.waiting);
+    const busy = j.running || f || j.light || (p && p.waiting);
     return html`<div class="pack-progress" role="status">
         ${j.step ? html`<div>${busy ? html`<span class="pack-dot" aria-hidden="true"></span>` : null}${j.step}${j.auto && j.running ? ' (updating on its own)' : ''}</div>` : null}
         ${o && busy ? html`<${Bar} value=${o.done} max=${o.total} label=${`${o.done} of ${o.total} ${o.what}`} />` : null}
         ${f ? html`<${Bar} value=${f.got} max=${f.total} label=${`this PDF: ${f.total ? `${mb(f.got)} of ${mb(f.total)}` : mb(f.got)}`} />` : null}
+        ${j.light ? html`<div class="muted small">Meanwhile, making light copies of PDFs you no longer need in full: ${j.light.done + 1} of ${j.light.total}${j.light.step ? ` (${j.light.step})` : ''}</div>` : null}
         ${j.summaries && j.summaries[0] < j.summaries[1] ? html`<div class="muted small">AI summaries: ${j.summaries[0]} of ${j.summaries[1]} ready</div>` : null}
         ${p && (p.waiting || p.failed || p.stuck) ? html`<div class="muted small">
             ${[p.waiting ? `${p.waiting} PDFs still being fetched by the server (about ${Math.max(1, Math.round(p.wait / 60))} min: arXiv wants one request every 15 s)` : '',

@@ -64,6 +64,8 @@ while true; do
         rm -f data/compute_requested  # before computing, so papers added meanwhile trigger another run
         compute
     fi
+    # statuses and ratings from what the openreview container read (COMPOSE_PROFILES=openreview)
+    if [ -f data/openreview/openreview.sqlite ]; then python openreview_ingest.py || echo "openreview_ingest.py failed"; fi
     digest
     sleep 300
 done

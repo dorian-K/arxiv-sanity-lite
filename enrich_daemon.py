@@ -208,7 +208,13 @@ def get_pdf(pid, fetch):
     allowed = getattr(src, 'allowed', None)  # the proceedings sites' robots.txt (arXiv's PDFs are allowed)
     if src.unavailable() or allowed and not allowed(src.download_url(pid)):
         return b''
-    url, pdf = fetch.get(src.download_url(pid), MAX_PDF)
+    if hasattr(src, 'stored_pdf'):  # OpenReview's: openreview_agent.py downloads it, tried again later meanwhile
+        pdf = src.stored_pdf(pid)
+        if pdf is None:
+            raise RuntimeError('waiting for openreview_agent.py')
+        url = src.pdf_url(pid)
+    else:
+        url, pdf = fetch.get(src.download_url(pid), MAX_PDF)
     if not (url and pdf.startswith(b'%PDF')):
         return b''
     if pid in db.offline_pids():
@@ -231,7 +237,12 @@ def fetch_pdfs(fetch, limit=5):
             if src.unavailable() or allowed and not allowed(url):
                 db.pdf_failed(pid, 'blocked')
                 continue
-            final, body = fetch.get(url, MAX_PDF)
+            if hasattr(src, 'stored_pdf'):  # OpenReview's: openreview_agent.py downloads it
+                final, body = url, src.stored_pdf(pid)
+                if body is None:
+                    continue  # asked for: the next round
+            else:
+                final, body = fetch.get(url, MAX_PDF)
         except SlowDown:
             raise
         except TooBig:

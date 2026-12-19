@@ -641,7 +641,7 @@ def summary_info(pid):
 
 
 def review_info(pid):
-    """where the paper stands on OpenReview ({t, matches}, openreview_sync.py), or None if it wasn't found there"""
+    """where the paper stands on OpenReview ({t, matches}, openreview_ingest.py), or None if it wasn't found there"""
     try:
         return _refs_db().reviews_of([pid]).get(pid)
     except Exception as e:  # refs.sqlite trouble: nothing shown, but never a broken page
@@ -771,7 +771,7 @@ def render_pid(pid, d=None, thumb=True, ai=...):
         stags=[t for t, pids in get_seen_tags().items() if pid in pids],
         summary=d['summary'],
         venue=d.get('venue', ''),
-        review=review_info(pid),  # where it stands on OpenReview (openreview_sync.py), if it is there
+        review=review_info(pid),  # where it stands on OpenReview (openreview_ingest.py), if it is there
         **sources.links(pid),  # url, pdf, source: where the paper lives
         read=pid in get_reads(),
         note=get_notes().get(pid, ''),
@@ -3082,7 +3082,7 @@ def fetch_missing(wanted):
 def not_reached(pid):
     """why a paper of `failed` (fetch_missing) wasn't fetched, for people"""
     src = source_of(pid)
-    return src.unavailable() or f'{src.label} could not be reached, try again later'
+    return src.unavailable() or getattr(src, 'waiting', '') or f'{src.label} could not be reached, try again later'
 
 
 def find_twin(pdb, paper, search):

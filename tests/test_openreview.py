@@ -1,0 +1,121 @@
+import io
+import json
+import urllib.error
+import urllib.request
+
+from conftest import run_script
+
+import openreview_agent as agent
+
+
+def test_agent_and_ingest(corpus, monkeypatch):
+    """the agent: logged in, only public notes, reviews trimmed, PDFs, venues in pages, 429s waited out;
+    openreview_ingest.py: the venues' submissions matched to our papers, statuses and ratings on refs.sqlite"""
+    from aslite import db
+
+    pdb = db.PapersDB()
+    a, b, c = (pdb.get_many([p])[p] for p in ('2601.00003', '2601.00004', '2601.00005'))
+    monkeypatch.setenv('OPENREVIEW_USERNAME', 'me@example.org')
+    monkeypatch.setenv('OPENREVIEW_PASSWORD', 'pw')
+    monkeypatch.setattr(agent, 'token', None)
+    slept = []
+    monkeypatch.setattr(agent.time, 'sleep', slept.append)
+    pub = ['everyone']
+
+    def sub(i, title, venueid, replies, readers=pub):
+        return {
+            'id': f'Sub{i:07d}',
+            'forum': f'Sub{i:07d}',
+            'readers': readers,
+            'cdate': 1790000000000 + i,
+            'content': {'title': {'value': title}, 'venueid': {'value': venueid}},
+            'details': {'replies': replies},
+        }
+
+    def rev(r, readers=pub):
+        long = {'value': 'a long review ' * 50}
+        inv = ['ICLR.cc/2027/Conference/Submission1/-/Official_Review']
+        return {'readers': readers, 'invitations': inv, 'content': {'rating': {'value': r}, 'review': long}}
+
+    decision = {'readers': pub, 'invitations': ['x/-/Decision'], 'content': {'decision': {'value': 'Accept (oral)'}}}
+    page = [
+        # a review only area chairs (and so maybe the admin) may read: not kept
+        sub(1, a['title'], 'ICLR.cc/2027/Conference/Submission', [rev(6), rev(3), rev(1, ['ICLR/Area_Chairs'])]),
+        sub(2, b['title'], 'ICLR.cc/2027/Conference', [rev('8: strong accept'), decision]),
+        sub(3, 'A paper that is nowhere here at all', 'ICLR.cc/2027/Conference/Submission', []),
+        # confidential (the admin reviews it): never kept
+        sub(4, c['title'], 'ICLR.cc/2027/Conference/Submission', [rev(9)], readers=['ICLR/Reviewers']),
+    ]
+    venue = {
+        'submission_name': {'value': 'Submission'},
+        'submission_venue_id': {'value': 'ICLR.cc/2027/Conference/Submission'},
+    }
+    calls = []
+
+    def fake(req, timeout=None):
+        url = req.full_url
+        calls.append(url)
+        if url.endswith('/login'):
+            return io.BytesIO(json.dumps({'token': 'tok%d' % len(calls)}).encode())
+        assert req.get_header('Authorization', '').startswith('Bearer tok')
+        if len(calls) == 2:
+            raise urllib.error.HTTPError(url, 401, 'expired', {}, None)
+        if len(calls) == 5:
+            raise urllib.error.HTTPError(url, 429, 'slow down', {'Retry-After': '120'}, None)
+        q = url.split('?', 1)[-1]
+        if '/pdf' in url:
+            return io.BytesIO(b'%PDF-1.4')
+        if '/groups' in url:
+            return io.BytesIO(json.dumps({'groups': [{'content': venue}]}).encode())
+        if 'invitation=' in q:
+            return io.BytesIO(json.dumps({'notes': page}).encode())
+        if url.startswith('https://api2.') and 'id=Pub0000001' in q:
+            return io.BytesIO(json.dumps({'notes': [dict(page[2], id='Pub0000001', forum='Pub0000001')]}).encode())
+        if url.startswith('https://api.') and 'id=Old0000001' in q:
+            return io.BytesIO(
+                json.dumps({'notes': [{'id': 'Old0000001', 'readers': pub, 'content': {'title': 'Old'}}]}).encode()
+            )
+        if 'id=Sec0000001' in q:
+            return io.BytesIO(json.dumps({'notes': [dict(page[3], id='Sec0000001', forum='Sec0000001')]}).encode())
+        return io.BytesIO(b'{"notes": []}')
+
+    monkeypatch.setattr(urllib.request, 'urlopen', fake)
+    con = agent.connect('data/openreview')
+    monkeypatch.setattr(agent, 'DIR', 'data/openreview')
+    assert agent.sync_venue(con, 'ICLR.cc/2027/Conference') == (3, 2)
+    assert calls[2].endswith('/login') and 120 in slept  # logged in again after the 401, waited out the 429
+    kept = {i: json.loads(j) for i, j in con.execute('SELECT id, json FROM notes')}
+    assert sorted(kept) == ['Sub0000001', 'Sub0000002', 'Sub0000003']
+    assert [r['content'] for r in kept['Sub0000001']['replies']] == [{'rating': {'value': 6}}, {'rating': {'value': 3}}]
+
+    # what the others asked for: a paper (API 2, else API 1), its PDF, and a confidential one: none
+    for fid, pdf in [('Pub0000001', 1), ('Old0000001', 0), ('Sec0000001', 1)]:
+        con.execute('INSERT INTO wanted VALUES (?, ?, 0)', (fid, pdf))
+    con.commit()
+    agent.serve_wanted(con)
+    got = dict(con.execute("SELECT id, json IS NOT NULL FROM notes WHERE id NOT LIKE 'Sub%'"))
+    assert got == {'Pub0000001': 1, 'Old0000001': 1, 'Sec0000001': 0}
+    assert db.openreview_pdf('Pub0000001') == b'%PDF-1.4' and con.execute('SELECT count(*) FROM wanted').fetchone() == (
+        0,
+    )
+    assert db.openreview_pdf('Sec0000001') is None  # asked again, and the agent will find nothing again
+
+    # the updater's side
+    with db.get_refs_db() as rdb:  # a submission found before, at another venue: it stays
+        rdb.put_reviews(
+            {a['_id']: [{'id': 'Old0000001', 'venue': 'ICLR 2026', 'status': 'rejected', 'ratings': [], 't': 1}]}
+        )
+    code, out = run_script('openreview_ingest.py')
+    assert code == 0 and '3 submissions read, 2 papers matched' in out, out
+    with db.get_refs_db() as rdb:
+        got = rdb.reviews_of([a['_id'], b['_id'], c['_id']])
+    (new_a, old_a), (sb,) = got[a['_id']]['matches'], got[b['_id']]['matches']
+    assert (new_a['venue'], new_a['status'], new_a['ratings'], old_a['id']) == (
+        'ICLR 2027',
+        'review',
+        [6, 3],
+        'Old0000001',
+    )
+    assert (sb['status'], sb['decision'], sb['ratings']) == ('accepted', 'Accept (oral)', [8])
+    assert c['_id'] not in got
+    assert '0 submissions read' in run_script('openreview_ingest.py')[1]  # only new ones each time

@@ -21,8 +21,6 @@ one parser (CitationPage) reads them all; a new site of that kind is a small sub
 import calendar
 import contextlib
 import html as htmllib
-import json
-import os
 import re
 import time
 import urllib.error
@@ -501,13 +499,10 @@ OPENREVIEW_LICENSE = re.compile(r'CC[\s-]*BY((?:-(?:NC|SA|ND))*)[\s-]*(\d\.\d)',
 class OpenReview(Source):
     """
     OpenReview (openreview:<forum id>, e.g. openreview:nZeVKeeFYf9): ICLR, NeurIPS's and ICML's reviewing,
-    TMLR, many workshops. Its site and API answer anonymous requests with a bot check only, and its docs
-    say the API needs an account: so the server logs in with one (OPENREVIEW_USERNAME/OPENREVIEW_PASSWORD
-    in the environment), and without it says so instead of fetching. In docker only the openreview container
-    (openreview_service.py) has the login: the others ask it (OPENREVIEW_PROXY), so a breach of the web
-    service can't reach the admin's account (user request); there, this class sends no token and keeps no
-    pace of its own (the service does). API 2 (2023 on), then API 1 (the
-    older venues). Papers keep their per-paper license (OpenReview's own default is none, the authors'),
+    TMLR, many workshops. Its API needs an account, the admin's own, whose login only openreview_agent.py
+    has (its own container, user request): this class sends no requests, it reads what the agent fetched
+    (db.openreview_store) and leaves the ids it lacks there for it (wanted), so a paper asked for comes a
+    minute later. Papers keep their per-paper license (OpenReview's own default is none, the authors'),
     rejected and withdrawn ones are kept as what they are (the venue in the comment, not as published)
     """
 
@@ -516,7 +511,6 @@ class OpenReview(Source):
     venue_note = 'from OpenReview'
     category = 'cs.LG'
     id_re = re.compile(r'openreview:[A-Za-z0-9_-]{5,24}')
-    API = ('https://api2.openreview.net', 'https://api.openreview.net')
 
     def find_link(self, text):
         m = re.search(r'openreview\.net/(?:forum|pdf|attachment)/?\?(?:[^\s#]*?&)?id=([A-Za-z0-9_-]{5,24})', text or '')
@@ -528,103 +522,42 @@ class OpenReview(Source):
     def pdf_url(self, pid):
         return f'https://openreview.net/pdf?id={pid[len("openreview:") :]}'
 
-    def download_url(self, pid):
-        fid = pid[len("openreview:") :]
-        return f'{self.proxy()}/pdf?id={fid}' if self.proxy() else f'{self.API[0]}/pdf?id={fid}'
-
-    @staticmethod
-    def has_login():
-        return bool(os.environ.get('OPENREVIEW_USERNAME') and os.environ.get('OPENREVIEW_PASSWORD'))
-
-    @classmethod
-    def proxy(cls):
-        """the openreview container's address, when this process doesn't hold the login itself ('' otherwise)"""
-        return '' if cls.has_login() else os.environ.get('OPENREVIEW_PROXY', '').rstrip('/')
-
-    _up = (0.0, False)  # (when asked, whether the service answered)
-    UP_TTL = 60
-
-    def proxy_up(self):
-        """whether the openreview container answers (asked at most once a minute per process)"""
-        t, up = OpenReview._up
-        if time.time() - t < self.UP_TTL:
-            return up
-        try:
-            with urllib.request.urlopen(self.proxy() + '/health', timeout=3) as r:
-                up = r.status == 200
-        except Exception:
-            up = False
-        OpenReview._up = (time.time(), up)
-        return up
+    waiting = 'asked OpenReview for it, add it again in a minute'  # serve.not_reached
 
     def unavailable(self):
-        if self.has_login() or (self.proxy() and self.proxy_up()):
+        from aslite import db
+
+        if db.openreview_alive():
             return ''
         return (
             "this server can't fetch OpenReview papers (it needs an OpenReview account, which its admin hasn't set up)"
         )
 
     def slot(self):
-        if self.proxy():  # the service keeps the pace: taking the slot here too would deadlock it
-            return contextlib.nullcontext()
-        return super().slot()
-
-    _token = None
-
-    def token(self, again=False):
-        """the API token of the server's account, logged in once per process (again: the old one expired)"""
-        if self._token is None or again:
-            body = json.dumps({'id': os.environ['OPENREVIEW_USERNAME'], 'password': os.environ['OPENREVIEW_PASSWORD']})
-            req = urllib.request.Request(
-                self.API[0] + '/login',
-                data=body.encode(),
-                headers={'User-Agent': USER_AGENT, 'Content-Type': 'application/json'},
-            )
-            with urllib.request.urlopen(req, timeout=60) as r:
-                OpenReview._token = json.load(r)['token']
-        return self._token
-
-    def headers(self, url):
-        if not self.has_login() or not url.startswith(self.API):
-            return {}
-        return {'Authorization': 'Bearer ' + self.token()}
-
-    def api(self, base, path, params, timeout=60):
-        """GET from the API (one request, inside the caller's slot), logged in; a 429 raises, as any error
-        (openreview_sync.py waits as long as it says, outside the slot, see db.host_backoff)"""
-        url = base + path + '?' + urllib.parse.urlencode(params)
-        for again in (False, True):
-            req = urllib.request.Request(url, headers={'User-Agent': USER_AGENT, **self.headers(url)})
-            try:
-                with urllib.request.urlopen(req, timeout=timeout) as r:
-                    return json.load(r)
-            except urllib.error.HTTPError as e:
-                if e.code == 401 and not again:
-                    self.token(again=True)
-                    continue
-                raise
-        return None
+        return contextlib.nullcontext()  # no requests from here: openreview_agent.py keeps the pace
 
     def fetch(self, pids):
-        if self.unavailable():
-            raise RuntimeError(self.unavailable())
-        if self.proxy():
-            return self._fetch_proxied(pids)
-        out = {}
+        """the papers openreview_agent.py has fetched; the others are left for it (raises if all are waiting)"""
+        from aslite import db
+
+        out, waiting = {}, False
         for pid in pids:
-            fid = pid[len('openreview:') :]
-            for base in self.API:  # API 2 knows the venues since 2023, API 1 the older ones
-                try:
-                    notes = self.api(base, '/notes', {'id': fid}).get('notes') or []
-                except urllib.error.HTTPError as e:
-                    if e.code in (400, 403, 404):  # not a note there (or not public)
-                        continue
-                    raise
-                paper = self.paper(notes[0], base is self.API[1]) if notes else None
+            note = db.openreview_note(pid[len('openreview:') :])
+            if note is None:
+                waiting = True
+            elif note:
+                paper = self.paper(note)
                 if paper:
                     out[pid] = paper
-                    break
+        if waiting and not out:
+            raise RuntimeError(self.waiting)
         return out
+
+    def stored_pdf(self, pid):
+        """its PDF if openreview_agent.py has it, else None (and it is asked for)"""
+        from aslite import db
+
+        return db.openreview_pdf(pid[len('openreview:') :])
 
     def review_of(self, note, replies, venue=None):
         """
@@ -634,8 +567,6 @@ class OpenReview(Source):
         """
         ratings, decision = [], ''
         for r in replies:
-            if not public(r):  # a review only the admin's account may read
-                continue
             inv = ' '.join(r.get('invitations') or [r.get('invitation') or ''])
             c = r.get('content') or {}
             if re.search(r'/-/Official_Review\b', inv):
@@ -671,37 +602,6 @@ class OpenReview(Source):
             't': int((note.get('cdate') or note.get('tcdate') or 0) // 1000),
         }
 
-    def venue_ids(self, group='active_venues'):
-        """the venue ids OpenReview lists (active_venues: those running now; venues: every one), one request"""
-        got = self.api(self.API[0], '/groups', {'id': group})
-        groups = (got or {}).get('groups') or []
-        return list(groups[0].get('members') or []) if groups else []
-
-    def venue_info(self, venue_id):
-        """a venue group's content as plain values ({submission_name, submission_venue_id, ...}, plus its id),
-        or None if it isn't readable. one request"""
-        try:
-            got = self.api(self.API[0], '/groups', {'id': venue_id})
-        except urllib.error.HTTPError as e:
-            if e.code in (403, 404):
-                return None
-            raise
-        groups = (got or {}).get('groups') or []
-        if not groups:
-            return None
-        content = groups[0].get('content') or {}
-        info = {k: v.get('value') if isinstance(v, dict) else v for k, v in content.items()}
-        return dict(info, id=venue_id)
-
-    def submissions(self, venue, offset, limit):
-        """one page of a venue's submissions that this account can read (the public ones), each with its
-        replies (reviews, decision), as OpenReview's docs fetch them: one request"""
-        name = venue.get('submission_name') or 'Submission'
-        inv = venue.get('submission_id') or f"{venue['id']}/-/{name}"
-        params = {'invitation': inv, 'details': 'replies', 'offset': offset, 'limit': limit}
-        got = self.api(self.API[0], '/notes', params, timeout=300)
-        return (got or {}).get('notes') or []
-
     @staticmethod
     def short_name(venueid):
         """'ICLR.cc/2027/Conference/Submission' -> 'ICLR 2027', 'TMLR/Submitted' -> 'TMLR'"""
@@ -712,32 +612,17 @@ class OpenReview(Source):
         year = next((p for p in parts[1:] if re.fullmatch(r'(19|20)\d\d', p)), '')
         return (org + ' ' + year).strip()
 
-    def _fetch_proxied(self, pids):
-        """fetch through the openreview container (openreview_service.py /paper), one paper per request"""
-        out = {}
-        for pid in pids:
-            url = self.proxy() + '/paper?' + urllib.parse.urlencode({'id': pid[len('openreview:') :]})
-            try:
-                with urllib.request.urlopen(url, timeout=120) as r:
-                    out[pid] = json.load(r)['paper']
-            except urllib.error.HTTPError as e:
-                if e.code != 404:
-                    raise
-        return out
-
     @staticmethod
     def _value(content, key, v1):
         v = content.get(key)
         return v if v1 or not isinstance(v, dict) else v.get('value')
 
-    def paper(self, note, v1=False):
+    def paper(self, note, remember=True):
         """the paper dict of an API note (shaped like arXiv's, see db._paper_to_row), or None if it isn't a paper"""
         c = note.get('content') or {}
-        val = lambda k: self._value(c, k, v1)  # noqa: E731
+        val = lambda k: self._value(c, k, False)  # noqa: E731 (API 1's plain values too)
         title = ' '.join((val('title') or '').split())
         if not title or note.get('id') != note.get('forum', note.get('id')):  # a review or comment, not a submission
-            return None
-        if not public(note):  # visible to the admin's account only: never here
             return None
         ms = note.get('pdate') or note.get('odate') or note.get('cdate') or note.get('tcdate') or 0
         when = datetime.fromtimestamp(ms / 1000, tz=timezone.utc)
@@ -751,7 +636,8 @@ class OpenReview(Source):
         code = ('by' + lic.group(1).lower() + '/' + lic.group(2)) if lic else ''
         if re.search(r'\bCC0\b', note.get('license') or ''):
             code = 'zero/1.0'
-        self._remember_license(pid, code)
+        if remember:  # a paper stored here (not openreview_ingest.py's matching)
+            self._remember_license(pid, code)
         return {
             '_id': pid,
             '_idv': f'{pid}v1',
@@ -790,28 +676,6 @@ class OpenReview(Source):
 
 # where a venue's reviews keep their score: ICLR's 'rating', others 'recommendation' and the like
 RATING_KEYS = ('rating', 'recommendation', 'overall_rating', 'overall_assessment', 'overall_recommendation', 'score')
-MAX_WAIT = 3600  # s: the longest a Retry-After of OpenReview's is taken for (db.host_backoff)
-
-
-def public(note):
-    """whether an OpenReview note is readable by everyone. the API shows the account everything it may read,
-    and the admin's account may read confidential things (a submission they review, their own under review):
-    only public ones may be stored or shown here"""
-    readers = note.get('readers')
-    return isinstance(readers, list) and 'everyone' in readers
-
-
-def retry_after(headers, default, cap):
-    """the seconds a Retry-After header asks for (a number of seconds or a date), else default; at most cap"""
-    v = (headers or {}).get('Retry-After') if headers is not None else None
-    try:
-        secs = float(v)
-    except (TypeError, ValueError):
-        try:
-            secs = calendar.timegm(time.strptime(v, '%a, %d %b %Y %H:%M:%S GMT')) - time.time()
-        except (TypeError, ValueError):
-            secs = default
-    return max(1, min(cap, secs))
 
 
 def review_status(venue, venueid, decision=''):
@@ -891,7 +755,5 @@ def year(pid):
 
 def source_of_url(url):
     """the Source whose site a url is on, else None"""
-    if OPENREVIEW.proxy() and (url or '').startswith(OPENREVIEW.proxy() + '/'):
-        return OPENREVIEW  # its PDFs, through the openreview container
     host = re.sub(r'^https?://(?:www\.)?([^/:]+).*$', r'\1', url or '')
     return next((s for s in SOURCES if host == s.host or host.endswith('.' + s.host)), None)

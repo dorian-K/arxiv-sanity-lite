@@ -309,7 +309,7 @@ const ShareLink = ({ p }) => {
         ${done || (SHARES ? 'share' : 'copy link')}</button>`;
 };
 
-// where the paper stands on OpenReview (openreview_sync.py): one line, the latest submission, older ones after it
+// where the paper stands on OpenReview (openreview_ingest.py): one line, the latest submission, older ones after it
 const REVIEW_STATUS = { review: 'Under review at', accepted: 'Accepted at', rejected: 'Rejected at', withdrawn: 'Withdrawn from', 'desk rejected': 'Desk rejected at' };
 const avg = xs => (xs.reduce((a, b) => a + b, 0) / xs.length).toFixed(1);
 const checkedOn = r => new Date(r.t * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });

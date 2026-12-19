@@ -1492,20 +1492,76 @@ def host_slot(name, pause):
             fcntl.flock(f, fcntl.LOCK_UN)
 
 
-def host_backoff(name, seconds):
-    """a site asked us to wait (429 Retry-After): no process sends it anything for that long (host_backoff_left)"""
-    os.makedirs(DATA_DIR, exist_ok=True)
-    with open(os.path.join(DATA_DIR, f'{name}.backoff'), 'w') as f:
-        f.write(str(time.time() + seconds))
+# OpenReview: openreview_agent.py (its own container, the only one with the login) fetches into
+# data/openreview; the rest of the site only reads there and leaves the ids it wants
+OPENREVIEW_ALIVE = 600  # s: the agent touches data/openreview/alive every few seconds while it runs
 
 
-def host_backoff_left(name):
-    """the seconds still to wait before asking the site again (0: go ahead)"""
+def openreview_store():
+    import openreview_agent  # its schema: the agent itself has nothing but the standard library
+
+    return openreview_agent.connect(_or_dir())
+
+
+def _or_dir():
+    return os.path.join(DATA_DIR, 'openreview')
+
+
+def openreview_alive():
     try:
-        with open(os.path.join(DATA_DIR, f'{name}.backoff')) as f:
-            return max(0.0, float(f.read() or 0) - time.time())
+        return time.time() - os.path.getmtime(os.path.join(_or_dir(), 'alive')) < OPENREVIEW_ALIVE
+    except OSError:
+        return False
+
+
+def _want(con, fid, pdf):
+    with con:
+        con.execute(
+            'INSERT INTO wanted VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET pdf = max(pdf, excluded.pdf)',
+            (fid, int(pdf), time.time()),
+        )
+
+
+def openreview_note(fid):
+    """the public note of a forum id the agent fetched ({} if there is none, or it isn't public), or None:
+    asked for, the agent fetches it within a minute"""
+    con = openreview_store()
+    try:
+        row = con.execute('SELECT json FROM notes WHERE id = ?', (fid,)).fetchone()
+        if row is None:
+            _want(con, fid, False)
+            return None
+        return json.loads(row[0]) if row[0] else {}
+    finally:
+        con.close()
+
+
+def openreview_ingested(t=None):
+    """when openreview_ingest.py last ran (0: never); with t, sets it"""
+    path = os.path.join(DATA_DIR, 'openreview_ingested')
+    if t is not None:
+        with open(path, 'w') as f:
+            f.write(str(t))
+        return t
+    try:
+        with open(path) as f:
+            return float(f.read() or 0)
     except (OSError, ValueError):
         return 0.0
+
+
+def openreview_pdf(fid):
+    """the PDF of a forum id if the agent has it, else None (and it is asked for)"""
+    path = os.path.join(_or_dir(), 'pdfs', fid + '.pdf')
+    if os.path.exists(path):
+        with open(path, 'rb') as f:
+            return f.read()
+    con = openreview_store()
+    try:
+        _want(con, fid, True)
+    finally:
+        con.close()
+    return None
 
 
 def hold_heavy_lock():
@@ -2086,15 +2142,9 @@ CREATE TABLE IF NOT EXISTS summaries (
 -- summaries_since counts the day's summaries on every /summaries request: without it, a scan of every summary
 CREATE INDEX IF NOT EXISTS summaries_t ON summaries(t);
 CREATE TABLE IF NOT EXISTS reviews (
-    pid TEXT PRIMARY KEY,     -- a paper found on OpenReview (openreview_sync.py)
+    pid TEXT PRIMARY KEY,     -- a paper found on OpenReview (openreview_ingest.py)
     t REAL NOT NULL,          -- when
     data TEXT NOT NULL        -- JSON list of its submissions there, newest first (sources.OpenReview.review)
-);
-CREATE TABLE IF NOT EXISTS review_venues (
-    venue TEXT PRIMARY KEY,   -- an OpenReview venue openreview_sync.py read (e.g. ICLR.cc/2027/Conference)
-    t REAL NOT NULL,          -- when, all its pages
-    n INTEGER NOT NULL,       -- its submissions we could read (0: they aren't public)
-    open INTEGER NOT NULL     -- of those, still under review
 );
 """
 
@@ -2257,17 +2307,6 @@ class RefsDB:
                 self.con.execute(
                     'INSERT OR REPLACE INTO reviews (pid, t, data) VALUES (?, ?, ?)', (pid, now, json.dumps(merged))
                 )
-
-    def venue_synced(self, venue):
-        """(when, submissions, still open) of a venue openreview_sync.py read, or None"""
-        return self.con.execute('SELECT t, n, open FROM review_venues WHERE venue = ?', (venue,)).fetchone()
-
-    def put_venue(self, venue, n, still_open):
-        with self.con:
-            self.con.execute(
-                'INSERT OR REPLACE INTO review_venues (venue, t, n, open) VALUES (?, ?, ?, ?)',
-                (venue, time.time(), n, still_open),
-            )
 
     def reviews_of(self, pids):
         """{pid: {'t': when checked, 'matches': [...]}} of the papers that were checked on OpenReview"""

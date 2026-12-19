@@ -15,8 +15,6 @@ services:
     networks: [resanity]
   arxiv_resanity_mail:
     networks: [resanity]
-  arxiv_resanity_openreview:
-    networks: [resanity]
 
 networks:
   resanity:

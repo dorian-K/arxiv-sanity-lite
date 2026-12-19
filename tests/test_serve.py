@@ -1108,6 +1108,23 @@ def test_data_goes_out_gzipped(client):
     assert 'Content-Encoding' not in css.headers  # send_file's, left alone
 
 
+def test_offline_pack_goes_out_brotli(client, corpus):
+    import brotli
+    import gzip
+    import json
+
+    login(client)
+    for p in sorted(corpus)[:20]:
+        client.post(f'/add/{p}/cv')
+    plain = client.get('/ui/offline').get_json()
+    br = client.get('/ui/offline', headers={'Accept-Encoding': 'gzip, deflate, br'})
+    assert br.headers['Content-Encoding'] == 'br'  # kept on the device: the smallest wins
+    same = lambda d: {k: v for k, v in d.items() if k != 'made'}  # noqa: E731  (when it was made)
+    assert same(json.loads(brotli.decompress(br.data))) == same(plain)
+    gz = client.get('/ui/offline', headers={'Accept-Encoding': 'gzip'})
+    assert gz.headers['Content-Encoding'] == 'gzip' and same(json.loads(gzip.decompress(gz.data))) == same(plain)
+
+
 def test_search_goes_over_the_notes(client, corpus):
     pids = sorted(corpus)
     login(client)

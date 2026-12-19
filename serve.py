@@ -13,6 +13,11 @@ import re
 import json
 import base64
 import gzip
+
+try:
+    import brotli
+except ImportError:  # gzip then
+    brotli = None
 import hashlib
 from urllib.parse import urlparse, quote
 import time
@@ -542,6 +547,9 @@ def security_headers(resp):
 # connection gets a third of it. static files are left to send_file (and the proxy)
 GZIP_TYPES = ('application/json', 'text/html', 'text/plain', 'text/javascript', 'application/manifest+json')
 GZIP_MIN = 1000
+# answers kept on a device and downloaded in the background, where bytes count more than ms (user):
+# brotli 9 is ~20% smaller than gzip 5 for a pack (~430 vs ~530 kB of 1.5 MB, ~150 ms); 11 took 3.4 s
+PACKED = ('ui_offline',)
 
 
 @app.after_request
@@ -559,8 +567,13 @@ def compress(resp):
     data = resp.get_data()
     if len(data) < GZIP_MIN:
         return resp
-    resp.set_data(gzip.compress(data, compresslevel=5))
-    resp.headers['Content-Encoding'] = 'gzip'
+    accept = request.headers.get('Accept-Encoding', '').lower()
+    if request.endpoint in PACKED and brotli and 'br' in accept:
+        resp.set_data(brotli.compress(data, quality=9, mode=brotli.MODE_TEXT))
+        resp.headers['Content-Encoding'] = 'br'
+    else:
+        resp.set_data(gzip.compress(data, compresslevel=9 if request.endpoint in PACKED else 5))
+        resp.headers['Content-Encoding'] = 'gzip'
     resp.vary.add('Accept-Encoding')
     return resp
 

@@ -1,5 +1,8 @@
 import mmap
 import os
+import sqlite3
+
+import pytest
 
 from aslite import db
 
@@ -141,3 +144,54 @@ def test_old_papers_db_gets_columns_and_covering_indexes(tmp_path):
         plan = lambda q: ' '.join(str(r[-1]) for r in pdb.con.execute('EXPLAIN QUERY PLAN ' + q))  # noqa: E731
         assert 'COVERING INDEX papers_id_time' in plan('SELECT id, time FROM papers')
         assert 'COVERING INDEX papers_id_venue' in plan("SELECT id, venue FROM papers WHERE venue != ''")
+
+
+def test_search_results_are_cached_until_the_papers_change(corpus, monkeypatch):
+    a = sorted(corpus)[0]
+    calls = []
+    real = db.PapersDB._search
+    monkeypatch.setattr(db.PapersDB, '_search', lambda self, w, n: calls.append(w) or real(self, w, n))
+    with db.get_papers_db() as pdb:
+        first = pdb.search('paper')
+        assert pdb.search('the Paper') == first and len(calls) == 1  # same words: from the cache
+        first[0].clear()  # callers get their own lists
+        assert pdb.search('paper')[0] and len(calls) == 1
+        pdb.upsert([dict(corpus[a], title='okapi', _version=2, _time=corpus[a]['_time'] + 10)])
+        assert pdb.search('okapi')[0] == [a]
+        assert pdb.search('paper')[0] and len(calls) == 3  # a write empties it
+    # another process's write: the files' state is part of the key
+    con = sqlite3.connect(db.PAPERS_DB_FILE)
+    with con:
+        con.execute("UPDATE papers SET title = 'okapi' WHERE id = ?", (sorted(corpus)[1],))
+    con.close()
+    with db.get_papers_db() as pdb:
+        assert set(pdb.search('okapi')[0]) == {a, sorted(corpus)[1]}
+
+
+def test_user_reads_share_one_connection_per_thread(corpus):
+    import threading
+
+    db.tag_paper('alice', 'p1', 'cv')
+    con = db._reader_con()
+    assert db.get_tags('alice') == {'cv': {'p1'}} and db._reader_con() is con
+    db.tag_paper('alice', 'p2', 'cv')  # a commit on another connection is seen at once
+    assert db.get_tags('alice') == {'cv': {'p1', 'p2'}} and db._reader_con() is con
+    with pytest.raises(sqlite3.OperationalError):
+        db._query('DELETE FROM tags')  # reads only
+    other = []
+    t = threading.Thread(target=lambda: other.append(db._reader_con()))
+    t.start()
+    t.join()
+    assert other[0] is not con
+    # the file replaced by another one (a restored backup): opened anew
+    path = db.USERS_DB_FILE
+    new = sqlite3.connect(path + '.new')
+    new.executescript(db.USERS_SCHEMA)
+    new.execute("INSERT INTO tags (user, tag, pid, neg) VALUES ('alice', 'nlp', 'p3', 0)")
+    new.commit()
+    new.close()
+    os.replace(path + '.new', path)
+    for f in (path + '-wal', path + '-shm'):
+        if os.path.exists(f):
+            os.remove(f)
+    assert db.get_tags('alice') == {'nlp': {'p3'}}

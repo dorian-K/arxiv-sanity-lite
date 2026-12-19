@@ -28,6 +28,7 @@ import sqlite3
 import secrets
 import threading
 import contextvars
+from collections import OrderedDict
 from contextlib import contextmanager
 
 import numpy as np
@@ -151,6 +152,32 @@ SEARCH_OR_MAX_DOCS = 20000  # words in more papers than this are left out of the
 
 # bm25 weights per column: a word in the title counts for more than one in the abstract
 SEARCH_WEIGHTS = (20.0, 10.0, 1.0)
+
+# results of recent searches, per process: ranking is ~1 us per matching paper inside FTS5 (bm25, not the
+# prefix match or the sort), so a common word costs 0.1-0.6 s on 650k papers however the query is written,
+# and serve.py asks again for the same words whenever its own cache key moves (a vote, another time window,
+# another user). keyed by the database files' state, emptied by this process's writes, and short-lived
+SEARCH_CACHE_SIZE = 32  # ~200 kB each at the full limit
+SEARCH_CACHE_TTL = 600
+_search_cache = OrderedDict()
+_search_cache_lock = threading.Lock()
+
+
+def _files_state(path):
+    """(mtime, size) of a database and its WAL: changes with every commit, from any process"""
+    out = []
+    for f in (path, path + '-wal'):
+        try:
+            st = os.stat(f)
+            out.append((st.st_mtime_ns, st.st_size))
+        except OSError:
+            out.append(None)
+    return tuple(out)
+
+
+def _search_cache_clear():
+    with _search_cache_lock:
+        _search_cache.clear()
 
 
 def _row_to_paper(r):
@@ -296,8 +323,11 @@ class PapersDB:
         return [(p, t) for p, t in rows if not ARXIV.owns(p)]
 
     def delete(self, pids):
-        with self.con:
-            self.con.executemany('DELETE FROM papers WHERE id = ?', [(p,) for p in pids])
+        try:
+            with self.con:
+                self.con.executemany('DELETE FROM papers WHERE id = ?', [(p,) for p in pids])
+        finally:
+            _search_cache_clear()
 
     def items(self):
         """(pid, paper) for all papers, in insertion order, streamed"""
@@ -324,6 +354,12 @@ class PapersDB:
         returns how many were written. "newer" goes by version number, not time: times
         stored before calendar.timegm was used can be off by the fetching machine's utc offset
         """
+        try:
+            return self._upsert(papers)
+        finally:
+            _search_cache_clear()  # the files' state is in the key too, but their mtime may not have moved yet
+
+    def _upsert(self, papers):
         with self.con:
             cur = self.con.executemany(
                 f"INSERT INTO papers ({_COLS}) VALUES ({', '.join('?' * len(_COLS.split(', ')))}) "
@@ -347,6 +383,32 @@ class PapersDB:
         words = [w for w in words if w not in ENGLISH_STOP_WORDS] or words
         if not words:
             return [], []
+        # everything the answer depends on, the module's settings included (tests change them)
+        key = (
+            os.path.abspath(self.path),
+            _files_state(self.path),
+            tuple(words),
+            limit,
+            SEARCH_MIN_ALL,
+            SEARCH_OR_MAX_DOCS,
+            SEARCH_WEIGHTS,
+        )
+        now = time.monotonic()
+        with _search_cache_lock:
+            hit = _search_cache.get(key)
+            if hit is not None and now - hit[0] < SEARCH_CACHE_TTL:
+                _search_cache.move_to_end(key)
+                return list(hit[1]), list(hit[2])
+        pids, scores = self._search(words, limit)
+        with _search_cache_lock:
+            _search_cache[key] = (now, tuple(pids), tuple(scores))
+            _search_cache.move_to_end(key)
+            while len(_search_cache) > SEARCH_CACHE_SIZE:
+                _search_cache.popitem(last=False)
+        return pids, scores
+
+    def _search(self, words, limit):
+        """search() without its cache, for the query's words (stopwords left out)"""
         terms = [f'"{w}"*' if len(w) >= 3 else f'"{w}"' for w in words]
         bm25 = 'bm25(papers_fts, %s)' % ', '.join(str(w) for w in SEARCH_WEIGHTS)
 
@@ -590,12 +652,40 @@ def _run(sql, args=()):
         con.close()
 
 
+_reader = threading.local()
+
+
+def _reader_con():
+    """
+    this thread's read-only connection to users.sqlite. opening one costs ~0.2 ms (the schema is read
+    again), a query on an open one ~3 us, and a page made 5-6 of them. reads run in autocommit, so each
+    sees the latest commit. opened again in a forked child, for another USERS_DB_FILE, or when the file
+    was replaced (inode or ctime moved; a checkpoint moves ctime too, which only costs a reopen)
+    """
+    path = os.path.abspath(USERS_DB_FILE)
+
+    def ident():
+        try:
+            st = os.stat(path)
+        except OSError:
+            return None
+        return (os.getpid(), path, st.st_dev, st.st_ino, st.st_ctime_ns)
+
+    now, cached = ident(), getattr(_reader, 'con', None)
+    if cached is not None and now is not None and cached[1] == now:
+        return cached[2]
+    if cached is not None and cached[0] == os.getpid():
+        cached[2].close()  # never close one opened before a fork: it belongs to the parent
+    _reader.con = None
+    con = users_db()  # creates the file and its schema if needed
+    con.execute('PRAGMA query_only = 1')
+    _reader.con = (os.getpid(), ident(), con)
+    return con
+
+
 def _query(sql, args=()):
-    con = users_db()
-    try:
-        return con.execute(sql, args).fetchall()
-    finally:
-        con.close()
+    """rows of a read of users.sqlite, on the thread's open connection"""
+    return _reader_con().execute(sql, args).fetchall()
 
 
 USER_KEYS = (

@@ -33,6 +33,15 @@ export function store(value) {
 
 export class ApiError extends Error {}
 
+// the requests static/app/boot.js sent before the modules were loaded, each taken once, and only
+// while the page is new: one nobody took (a wrong guess of the user) must not answer a later visit
+const EARLY_MS = 15000;
+const takeEarly = path => {
+    const early = window.resanityEarly, r = early && early[path];
+    if (r) delete early[path];
+    return performance.now() < EARLY_MS ? r : null;
+};
+
 // keep: a POST that changes nothing a page shows (summaries, the card setting), so the cache stays.
 // queue: false for a POST whose caller needs the server's answer (the import pages show what each
 // line became), so it is never kept on the device to send later
@@ -54,7 +63,7 @@ export async function api(path, form, { keep = false, queue = true } = {}) {
     }
     let r;
     try {
-        r = await fetch(path, opts);
+        r = await ((form === undefined && takeEarly(path)) || fetch(path, opts));
     } catch (e) {
         // offline (on a plane): votes, read marks and notes wait on the device, see queueChange
         if (queueable) {
@@ -86,9 +95,18 @@ const writeQueue = q => { try { localStorage.setItem(QUEUE_KEY, JSON.stringify(q
 export const unsynced = store(readQueue().length);
 
 // a change to a paper (vote, read mark, note), sent or kept: the reading pack on the device follows it
+// (offline.js listens, and is loaded only when needed: changes before it is are kept for it)
 const paperListeners = new Set();
-export const onPaperChange = f => paperListeners.add(f);
-const paperChanged = (path, form) => paperListeners.forEach(f => { try { f(path, form); } catch (e) { /* the pack is a copy */ } });
+const earlyChanges = [];
+const tell = (f, path, form) => { try { f(path, form); } catch (e) { /* the pack is a copy */ } };
+export const onPaperChange = f => {
+    paperListeners.add(f);
+    earlyChanges.splice(0).forEach(([path, form]) => tell(f, path, form));
+};
+const paperChanged = (path, form) => {
+    if (!paperListeners.size) { if (earlyChanges.length < 500) earlyChanges.push([path, form]); return; }
+    paperListeners.forEach(f => tell(f, path, form));
+};
 
 function queueChange(path, form) {
     const q = readQueue();
@@ -156,7 +174,7 @@ export function tagRequest(path) {
 // change (a vote, a setting) clears them, since a list depends on every vote
 const cache = new Map();
 const CACHE_MAX = 30;
-export function changed() { cache.clear(); }
+export function changed() { cache.clear(); window.resanityEarly = null; }
 
 export function load(path) {
     let p = cache.get(path);

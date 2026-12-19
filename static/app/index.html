@@ -38,7 +38,9 @@
     }
 }
 </script>
-<!-- every module at once: without these the browser finds them one import level at a time (3 round trips) -->
+<script src="/static/app/boot.js"></script>
+<!-- every module app.js imports, at once: without these the browser finds them one import level at a time
+     (3 round trips). the graph, offline and reader pages are imported when opened (app.js lazy) -->
 <link rel="modulepreload" href="/static/vendor/preact-10.29.8/preact.module.js">
 <link rel="modulepreload" href="/static/vendor/preact-10.29.8/hooks/dist/hooks.module.js">
 <link rel="modulepreload" href="/static/vendor/htm-3.1.1/htm.module.js">
@@ -50,8 +52,6 @@
 <link rel="modulepreload" href="/static/app/list.js">
 <link rel="modulepreload" href="/static/app/pages.js">
 <link rel="modulepreload" href="/static/app/account.js">
-<link rel="modulepreload" href="/static/app/graph.js">
-<link rel="modulepreload" href="/static/app/offline.js">
 <script type="module" src="/static/app/app.js"></script>
 </head>
 

@@ -1,14 +1,45 @@
 // the app: header, footer and the page for the address. who is logged in comes first (/ui/me),
 // each page then fetches its own data (see lib.js)
 import { render } from 'preact';
-import { html, useState, useEffect, useRef, me, refreshMe, api, load, location, shared, setAddress, SHARED_PATHS, offline, unsynced, flushChanges, rememberMe, lastMe, slowCopy, SLOW_MS } from 'app/lib';
+import { html, useState, useEffect, useRef, Err, me, refreshMe, api, location, shared, setAddress, SHARED_PATHS, offline, unsynced, flushChanges, rememberMe, lastMe, slowCopy, SLOW_MS } from 'app/lib';
 import { initAbout } from 'app/papers';
-import { ListPage, listPath } from 'app/list';
+import { ListPage } from 'app/list';
 import { DigestPage, InspectPage, StatsPage, TextPage } from 'app/pages';
 import { ProfilePage, ImportPage, AgentsPage, HistoryPage } from 'app/account';
-import { GraphPage } from 'app/graph';
-import { OfflinePage, autoUpdate } from 'app/offline';
-import { ReaderPage } from 'app/reader';
+
+// pages most visits never open (the citation graph, the offline pack, the PDF reader: ~150 kB of
+// modules) are loaded when opened, not with the app. what they import is asked for at once
+// (modulepreload), not one import level at a time. a page opened by its address starts loading
+// together with /ui/me (below); offline, the modules come from sw.js's cache (keepApp and loadKept)
+const preload = specs => specs.forEach(s => {
+    try {
+        const l = document.createElement('link');
+        l.rel = 'modulepreload';
+        l.href = import.meta.resolve(s);
+        document.head.append(l);
+    } catch (e) { /* import() finds them itself */ }
+});
+const lazy = (spec, name, deps, caption) => {
+    let mod = null, p = null;
+    const load = () => p || (p = (preload(deps), import(spec)).then(m => { mod = m; return m; }, e => { p = null; throw e; }));
+    const Page = () => {
+        const [, setDone] = useState(false);
+        const [err, setErr] = useState('');
+        useEffect(() => { // also when it loaded between the render and now
+            load().then(() => setDone(true), () => setErr(offline.get() || !navigator.onLine
+                ? 'This page isn\'t kept on this device, and the server can\'t be reached.'
+                : 'This page could not be loaded. Try reloading.'));
+        }, []);
+        if (mod) return html`<${mod[name]} />`;
+        if (err) return html`<div class="page"><section class="card"><${Err} msg=${err} /></section></div>`;
+        return html`<div class="skeleton" role="status" aria-busy="true" aria-live="polite"><div class="skel-caption">${caption}</div></div>`;
+    };
+    Page.load = load;
+    return Page;
+};
+const GraphPage = lazy('app/graph', 'GraphPage', ['app/graph-edges'], 'Loading the citation graph…');
+const OfflinePage = lazy('app/offline', 'OfflinePage', [], 'Loading your papers on this device…');
+const ReaderPage = lazy('app/reader', 'ReaderPage', ['app/offline'], 'Loading the reader…');
 
 const PAGES = {
     '/': ListPage,
@@ -242,10 +273,20 @@ const App = () => {
         ${m.ask_public ? html`<${AskPublic} m=${m} />` : null}`;
 };
 
-// the first page's data is asked for together with who is logged in, not after
+// the first page's data was asked for by static/app/boot.js together with /ui/me (api() takes it), and
+// a lazy page's modules too: here, they load if boot.js didn't run
 const here = new URL(window.location.href);
-if (here.pathname === '/') load(listPath(here)).catch(() => {});
-if (here.pathname === '/digest') load('/ui/digest' + here.search).catch(() => {});
+if (PAGES[here.pathname] && PAGES[here.pathname].load) PAGES[here.pathname].load().catch(() => {});
+
+// with a reading pack on this device, the offline page and the reader are loaded in the background:
+// they must be in sw.js's cache when the network goes (the cache drops a deployed module's old
+// version once the new html is kept), and offline.js keeps the pack in step with votes
+const loadKept = m => {
+    if (!m.user || typeof caches === 'undefined') return;
+    caches.has('pack-v1').then(has => {
+        if (has) { OfflinePage.load().catch(() => {}); ReaderPage.load().catch(() => {}); }
+    }).catch(() => {});
+};
 
 const start = m => {
     me.set(m);
@@ -270,7 +311,13 @@ api('/ui/me').then(m => {
     else start(m);
     // changes made offline go out first; then an old offline pack is brought up to date, a little after
     // the page has what it needs (offline.js autoUpdate)
-    if (m.user && !m.readonly) flushChanges().catch(() => {}).then(() => setTimeout(() => autoUpdate().catch(() => {}), 4000));
+    loadKept(m);
+    if (m.user && !m.readonly) {
+        flushChanges().catch(() => {}).then(() => setTimeout(() => {
+            if (typeof caches === 'undefined') return;
+            caches.has('pack-v1').then(has => has && import('app/offline').then(o => o.autoUpdate())).catch(() => {});
+        }, 4000));
+    }
 }).catch(() => {
     clearTimeout(slowStart);
     const m = lastMe();

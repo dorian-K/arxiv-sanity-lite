@@ -2086,7 +2086,7 @@ CREATE TABLE IF NOT EXISTS summaries (
 -- summaries_since counts the day's summaries on every /summaries request: without it, a scan of every summary
 CREATE INDEX IF NOT EXISTS summaries_t ON summaries(t);
 CREATE TABLE IF NOT EXISTS reviews (
-    pid TEXT PRIMARY KEY,     -- a paper someone checked on OpenReview, not who (serve.py /openreview/check)
+    pid TEXT PRIMARY KEY,     -- a paper found on OpenReview (openreview_sync.py)
     t REAL NOT NULL,          -- when
     data TEXT NOT NULL        -- JSON list of its submissions there, newest first (sources.OpenReview.review)
 );

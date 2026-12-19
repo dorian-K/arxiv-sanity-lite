@@ -589,26 +589,6 @@ class OpenReview(Source):
                     break
         return out
 
-    def search(self, title):
-        """the submissions (paper dicts of `paper`, each with its note as '_note') whose text matches a title,
-        one request to API 2 (venues since 2023), inside the caller's slot. the caller checks the titles"""
-        got = self.api(
-            self.API[0],
-            '/notes/search',
-            {'term': title, 'content': 'all', 'group': 'all', 'source': 'forum', 'limit': 10},
-        )
-        out = []
-        for note in (got or {}).get('notes') or []:
-            paper = self.paper(note, remember=False)
-            if paper:
-                out.append(dict(paper, _note=note))
-        return out
-
-    def review(self, note):
-        """where a submission stands, from its forum (one request, inside the caller's slot): see review_of"""
-        got = self.api(self.API[0], '/notes', {'forum': note['id']})  # the submission and every reply to it
-        return self.review_of(note, [n for n in (got or {}).get('notes') or [] if n.get('id') != note['id']])
-
     def review_of(self, note, replies, venue=None):
         """
         {id, url, venue (short, "ICLR 2027"), status (review | accepted | rejected | withdrawn | desk rejected),
@@ -698,7 +678,7 @@ class OpenReview(Source):
         v = content.get(key)
         return v if v1 or not isinstance(v, dict) else v.get('value')
 
-    def paper(self, note, v1=False, remember=True):
+    def paper(self, note, v1=False):
         """the paper dict of an API note (shaped like arXiv's, see db._paper_to_row), or None if it isn't a paper"""
         c = note.get('content') or {}
         val = lambda k: self._value(c, k, v1)  # noqa: E731
@@ -717,8 +697,7 @@ class OpenReview(Source):
         code = ('by' + lic.group(1).lower() + '/' + lic.group(2)) if lic else ''
         if re.search(r'\bCC0\b', note.get('license') or ''):
             code = 'zero/1.0'
-        if remember:
-            self._remember_license(pid, code)
+        self._remember_license(pid, code)
         return {
             '_id': pid,
             '_idv': f'{pid}v1',

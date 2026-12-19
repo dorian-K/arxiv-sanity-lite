@@ -132,7 +132,6 @@ RATE_LIMITS = {
     'oauth_register': (20, 3600),  # apps registering for OAuth (claude.ai does once per connector)
     'analyze': (30, 3600),  # papers asked to analyze on the citation graph: arXiv requests (enrich_daemon.py)
     'summary': (60, 60),  # requests that start AI summaries (each a model call that costs money)
-    'openreview': (30, 3600),  # checks whether a paper is on OpenReview: requests to its API (/openreview/check)
     'offline': (20, 3600),  # asking for PDFs to read offline: requests to arxiv.org (enrich_daemon.py)
     # every visitor without a login together (see visitor_waits): a crawler swarm comes from a new
     # ip per request, so per-ip limits never hold it. logged-in users are never counted here
@@ -642,7 +641,7 @@ def summary_info(pid):
 
 
 def review_info(pid):
-    """what a check on OpenReview found for the paper ({t, matches}), or None if nobody checked"""
+    """where the paper stands on OpenReview ({t, matches}, openreview_sync.py), or None if it wasn't found there"""
     try:
         return _refs_db().reviews_of([pid]).get(pid)
     except Exception as e:  # refs.sqlite trouble: nothing shown, but never a broken page
@@ -772,7 +771,7 @@ def render_pid(pid, d=None, thumb=True, ai=...):
         stags=[t for t, pids in get_seen_tags().items() if pid in pids],
         summary=d['summary'],
         venue=d.get('venue', ''),
-        review=review_info(pid),  # what a check on OpenReview found, if anyone checked
+        review=review_info(pid),  # where it stands on OpenReview (openreview_sync.py), if it is there
         **sources.links(pid),  # url, pdf, source: where the paper lives
         read=pid in get_reads(),
         note=get_notes().get(pid, ''),
@@ -1305,8 +1304,6 @@ def default_context():
     # what paper cards open on, the AI summary or the abstract (profile setting; visitors: their browser's)
     context['card_tab'] = ((me or {}).get('card_tab') or 'summary') if g.user and not g.viewing else ''
     context['logged_in'] = bool(g.user and not g.readonly)
-    # whether cards offer a check on OpenReview (it needs the server's account there)
-    context['openreview'] = not sources.OPENREVIEW.unavailable()
     return context
 
 
@@ -3080,60 +3077,6 @@ def fetch_missing(wanted):
     if fetched:
         db.request_compute()
     return have, fetched, over, failed, twins
-
-
-REVIEW_FRESH = 6 * 3600  # s: a check on OpenReview younger than this is answered from refs.sqlite
-REVIEW_MATCHES = 2  # submissions of one paper whose reviews are read (a resubmission: the latest two)
-
-
-@app.route('/openreview/check', methods=['POST'])
-def openreview_check():
-    """
-    whether a paper is on OpenReview (under review at ICLR, TMLR, ..., or decided), with its reviewers'
-    public ratings: a title search there, then the forum of each match (one request each, through
-    OpenReview's slot, counted as fetches). on request only (user decision): never for every paper. Only
-    venues whose submissions are public can be found: ACL Rolling Review, NeurIPS and ICML keep theirs
-    hidden until they are decided
-    """
-    if g.user is None:
-        return not_logged_in()
-    pid = request.form.get('pid', '')
-    paper = get_papers().get_many([pid]).get(pid) if is_paper_id(pid) else None
-    if paper is None:
-        return {'error': 'No such paper here.'}, 404
-    o = sources.OPENREVIEW
-    if o.unavailable():
-        return {'error': o.unavailable()[0].upper() + o.unavailable()[1:] + '.'}, 503
-    known = _refs_db().reviews_of([pid]).get(pid)
-    if known and known['t'] > time.time() - REVIEW_FRESH:
-        return {'review': known}
-    if rate_limited('openreview'):
-        return too_many('openreview')
-    wait = db.host_backoff_left(o.name)
-    if wait:  # OpenReview asked us to slow down (openreview_sync.py got a 429): not before it said
-        return {'error': f'OpenReview asked us to wait, try again in {int(wait // 60) + 1} minutes.'}, 503
-    day_ago = time.time() - 86400
-    budget = min(FETCH_LIMIT_USER - db.count_fetches(day_ago, g.user), FETCH_LIMIT_TOTAL - db.count_fetches(day_ago))
-    if budget < 1 + REVIEW_MATCHES:
-        return {'error': 'Over the daily limit of requests to other sites, try again tomorrow.'}, 429
-    try:
-        with o.slot():
-            found = o.search(paper['title'])
-        db.log_fetch(g.user, 'review:' + pid)
-        same = [f for f in found if same_paper(f, paper['title'], paper['authors'])]
-        same.sort(key=lambda f: -f['_time'])
-        matches = []
-        for f in same[:REVIEW_MATCHES]:
-            with o.slot():
-                matches.append(o.review(f['_note']))
-            db.log_fetch(g.user, 'review:' + pid)
-    except Exception as e:  # down, or rate limiting us: say so, nothing stored
-        print("openreview check of %s: %s" % (pid, e))
-        if getattr(e, 'code', None) == 429:  # every process waits as long as it says
-            db.host_backoff(o.name, sources.retry_after(e.headers, 600, sources.MAX_WAIT))
-        return {'error': 'OpenReview could not be reached, try again later.'}, 502
-    _refs_db().put_reviews({pid: matches})
-    return {'review': _refs_db().reviews_of([pid])[pid]}
 
 
 def not_reached(pid):

@@ -2,7 +2,8 @@
 Where papers stand on OpenReview, for every venue whose submissions are public there: under review,
 accepted, rejected or withdrawn, with the reviewers' public ratings, shown on the paper cards
 (serve.py review_info). Off unless OPENREVIEW_SYNC=1 (docker/update.sh), needs the server's account
-(OPENREVIEW_USERNAME/OPENREVIEW_PASSWORD; best a separate one, not anyone's personal account).
+(OPENREVIEW_USERNAME/OPENREVIEW_PASSWORD: the admin's own, since OpenReview's terms allow one account
+per person). Reviews and ratings are CC BY 4.0 under those terms: cards credit OpenReview and link the forum.
 
 Done the way OpenReview's docs ask for bulk data (docs.openreview.net, "best practices for API
 scripts" and "how to get all notes for submissions, reviews, ..."): a venue's submissions in pages,

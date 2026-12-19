@@ -318,7 +318,7 @@ const Review = ({ r }) => {
     return html`<div class=${'rel_review st-' + s.status.replace(' ', '-')}>
         <a href=${s.url} title=${'on OpenReview: ' + (s.venue_full || s.venue) + (s.decision ? ' (' + s.decision + ')' : '') + ', checked ' + checkedOn(r)}>
             ${REVIEW_STATUS[s.status] || ''} ${s.venue}</a>
-        ${s.ratings.length ? html` <span class="rel_ratings" title="the reviewers' ratings, as public on OpenReview (the venue's own scale)">
+        ${s.ratings.length ? html` <span class="rel_ratings" title="the reviewers' ratings, as public on OpenReview (the venue's own scale; OpenReview, CC BY 4.0)">
             · ratings ${s.ratings.join(', ')} (avg ${avg(s.ratings)})</span>`
         : s.status === 'review' ? html` <span class="rel_ratings">· no reviews public yet</span>` : null}
         ${older.map(o => html` <span class="rel_ratings">· earlier: <a href=${o.url}>${o.venue}</a> (${o.status})</span>`)}

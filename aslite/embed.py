@@ -125,18 +125,65 @@ def unit(x):
     return x / (np.linalg.norm(x, axis=1, keepdims=True) + 1e-12)  # zero rows stay zero
 
 
-def embed_papers(pids, pdb, model, batch_size=64, log_every=1000, budget=None, dims=0, pca_sample=50000):
+def _project(pca):
+    """the rows' final form: unit length, then (with a PCA) its directions, unit length again"""
+    if pca is None or pca.get('components') is None:
+        return unit
+    mean, comp = pca['mean'], pca['components']
+
+    def transform(v):  # what sklearn's PCA.transform does (no whitening), on its saved arrays
+        return unit(((unit(v) - mean) @ comp.T).astype(np.float32))
+
+    return transform
+
+
+def _reusable(prev, model, dims, n_have, refit_days, refit_growth):
+    """why the PCA of the last features can't be kept ('' if it can)"""
+    pca = (prev or {}).get('emb_pca')
+    if prev is None or prev.get('x_emb') is None or not pca:
+        return 'there are no earlier embedding rows to build on'
+    if pca.get('model') != model or pca.get('dims') != dims:
+        return 'the model or the dimensions changed'
+    if dims and pca.get('components') is None:
+        return 'there were too few papers for it last time'
+    if refit_days is not None and time.time() - pca.get('fit_time', 0) > refit_days * 86400:
+        return f'it is over {refit_days} days old'
+    if refit_growth is not None and n_have > pca.get('fit_n', 0) * (1 + refit_growth):
+        return 'many more papers have embeddings now'
+    return ''
+
+
+def embed_papers(
+    pids,
+    pdb,
+    model,
+    batch_size=64,
+    log_every=1000,
+    budget=None,
+    dims=0,
+    pca_sample=50000,
+    prev=None,
+    refit_days=None,
+    refit_growth=None,
+):
     """
-    Returns (x, have): an (len(pids), d) float32 matrix of unit-norm embeddings aligned with
-    pids, and which rows have one. With dims, they are reduced to that many dimensions with a
-    PCA fitted on a random sample of pca_sample papers, chunk by chunk as they are read. Only papers missing from the cache for this model are
-    embedded, for at most `budget` seconds (None: all of them, 0: none, use the cache as it
-    is; embed_daemon.py fills it slowly). Rows without an embedding are zero; x is None if no
-    paper has one yet
+    Returns (x, have, pca): an (len(pids), d) float32 matrix of unit-norm embeddings aligned with
+    pids, which rows have one, and the PCA they were made with (to save with the features, see prev).
+    With dims, they are reduced to that many dimensions with a PCA fitted on a random sample of
+    pca_sample papers, chunk by chunk as they are read. Only papers missing from the cache for this
+    model are embedded, for at most `budget` seconds (None: all of them, 0: none, use the cache as
+    it is; embed_daemon.py fills it slowly). Rows without an embedding are zero; x is None if no
+    paper has one yet.
+
+    prev: the last features. Their PCA is kept (until it is refit_days old, or refit_growth more
+    papers have an embedding than it was fitted on), and then a paper's row depends on its cached
+    vector alone: rows of papers that had one are taken over, and only papers that got one since
+    are read from the cache (reading all of it and fitting the PCA again took ~10-40 s a run).
+    A cached vector never changes (put only adds missing papers, merge keeps existing ones)
     """
     with EmbeddingCache(model) as cache:
-        have = cache.pids()
-        missing = [pid for pid in pids if pid not in have]
+        cached = cache.pids()
+        missing = [pid for pid in pids if pid not in cached]
         print(f"embeddings for {model}: {len(pids) - len(missing)} cached, {len(missing)} missing")
         if missing and budget != 0:
             backend = get_backend(model)
@@ -152,26 +199,57 @@ def embed_papers(pids, pdb, model, batch_size=64, log_every=1000, budget=None, d
                 batch = missing[i : i + batch_size]
                 # put() zips strictly: a backend returning the wrong count must not misalign the cache
                 cache.put(batch, backend.encode([texts[pid] for pid in batch]))
+                cached.update(batch)
                 done = i + len(batch)
                 if done % log_every < batch_size or done == len(missing):
                     rate = done / max(time.time() - t0, 1e-6)
                     print(f"  embedded {done}/{len(missing)} ({rate:.1f} papers/s)")
-        transform = unit
+        cached = [p for p in pids if p in cached]  # in pids' order
+        why = _reusable(prev, model, dims, len(cached), refit_days, refit_growth)
+        if not why:
+            return (*_update(prev, pids, cached, cache), prev['emb_pca'])
+        if prev is not None:
+            print(f"fitting the embedding PCA again: {why}")
+        pca = {'model': model, 'dims': dims, 'mean': None, 'components': None, 'fit_n': len(cached)}
+        pca['fit_time'] = time.time()
         if dims:
             # Scholar Inbox found 256 PCA dims lose ~nothing for recommendation, while making
             # the per-request classifier faster and the file smaller
-            cached = sorted(set(pids) & cache.pids())
             rng = np.random.default_rng(0)
-            sample = [cached[i] for i in rng.permutation(len(cached))[:pca_sample]]
+            ordered = sorted(cached)
+            sample = [ordered[i] for i in rng.permutation(len(ordered))[:pca_sample]]
             xs = unit(cache.vectors(sample)) if sample else None
             if xs is not None and len(xs) > dims and dims < xs.shape[1]:
                 from sklearn.decomposition import PCA
 
-                pca = PCA(n_components=dims, random_state=0).fit(xs)
-                print(f"PCA to {dims} dims keeps {pca.explained_variance_ratio_.sum():.1%} of variance")
+                fit = PCA(n_components=dims, random_state=0).fit(xs)
+                print(f"PCA to {dims} dims keeps {fit.explained_variance_ratio_.sum():.1%} of variance")
+                pca['mean'] = np.asarray(fit.mean_, dtype=np.float32)
+                pca['components'] = np.asarray(fit.components_, dtype=np.float32)
+        x, have = cache.matrix(pids, partial=True, transform=_project(pca))
+    return x, have, pca
 
-                def transform(v):
-                    return unit(pca.transform(unit(v)).astype(np.float32))
 
-        x, have = cache.matrix(pids, partial=True, transform=transform)
-    return x, have
+def _update(prev, pids, cached, cache, chunk=20000):
+    """(x, have) with the last features' PCA: their rows where they had one, the rest from the cache"""
+    transform = _project(prev['emb_pca'])
+    old_x, ptoi = prev['x_emb'], prev['ptoi']
+    old_have = prev.get('emb_mask')
+    old_have = np.ones(len(prev['pids']), dtype=bool) if old_have is None else np.asarray(old_have, dtype=bool)
+    ix = {p: i for i, p in enumerate(pids)}
+    have = np.zeros(len(pids), dtype=bool)
+    have[[ix[p] for p in cached]] = True
+    src = np.array([ptoi.get(p, -1) for p in pids], dtype=np.int64)
+    src[src >= 0] = np.where(old_have[src[src >= 0]], src[src >= 0], -1)
+    src[~have] = -1  # (a vector gone from the cache is gone here too)
+    x = np.zeros((len(pids), old_x.shape[1]), dtype=np.float32)
+    keep = np.flatnonzero(src >= 0)
+    for i in range(0, len(keep), 65536):  # in chunks: no second copy of the old matrix
+        rows = keep[i : i + 65536]
+        x[rows] = old_x[src[rows]]
+    new = [pids[i] for i in np.flatnonzero(have & (src < 0))]
+    print(f"embedding rows: {len(keep)} kept, {len(new)} new")
+    for i in range(0, len(new), chunk):
+        part = new[i : i + chunk]
+        x[[ix[p] for p in part]] = transform(cache.vectors(part))  # every one is cached: same order
+    return (x if have.any() else None), have

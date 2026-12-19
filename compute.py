@@ -14,12 +14,23 @@ import scipy.sparse as sp
 from sklearn.feature_extraction.text import TfidfVectorizer
 
 from aslite import spell
-from aslite.db import get_papers_db, get_refs_db, hold_heavy_lock, load_features, put_job, save_features, save_terms
+from aslite.db import (
+    get_papers_db,
+    get_refs_db,
+    hold_heavy_lock,
+    load_features,
+    load_terms,
+    put_job,
+    save_features,
+    save_terms,
+)
 from aslite.refs import merge_twins
 from aslite.embed import embed_papers
 
 REFIT_DAYS = 30  # the tfidf vocabulary and idf are learned again after this many days
 REFIT_GROWTH = 0.1  # ... or once there are this much more papers than when they were learned
+# (the embeddings' PCA likewise, counting the papers with an embedding; see embed.embed_papers)
+TERMS_HOURS = 20  # the search's typo words are read again after this long (~20-40 s), so once a day
 
 # -----------------------------------------------------------------------------
 
@@ -126,10 +137,10 @@ if __name__ == '__main__':
     # corpus grew by REFIT_GROWTH): in between, a paper's row depends on its text alone, so the rows of
     # the papers that didn't change are taken over from the last features and only new ones are made
     # (learning them takes ~1 min, making every row ~4: 721k papers, one core)
-    prev = None
+    last = prev = None
     if not args.refit:
         try:
-            prev = load_features()
+            last = prev = load_features()
         except Exception as e:  # none yet, or unreadable: everything from scratch
             print(f"no earlier features to build on ({type(e).__name__})")
         if prev is not None:
@@ -189,14 +200,23 @@ if __name__ == '__main__':
     if args.embed_model:
         t0 = time.time()
         print("computing embeddings...")
-        x_emb, have = embed_papers(
-            pids, pdb, args.embed_model, batch_size=args.embed_batch, budget=args.embed_budget, dims=args.emb_dims
+        x_emb, have, pca = embed_papers(
+            pids,
+            pdb,
+            args.embed_model,
+            batch_size=args.embed_batch,
+            budget=args.embed_budget,
+            dims=args.emb_dims,
+            prev=last,  # None with --refit: the PCA is fitted again too
+            refit_days=REFIT_DAYS,
+            refit_growth=REFIT_GROWTH,
         )
         if x_emb is None or have.sum() <= args.emb_dims:
             print("too few papers have embeddings yet, tfidf only for now")
         else:
             features['x_emb'] = x_emb
             features['emb_model'] = args.embed_model
+            features['emb_pca'] = pca  # what the next run's rows are made with
             if not have.all():
                 features['emb_mask'] = have  # see rank.emb_mask
                 print(f"{int((~have).sum())} papers have no embedding yet: not recommended until they do")
@@ -209,9 +229,18 @@ if __name__ == '__main__':
     save_features(features)
     phases['save'] = time.time() - t0
 
-    # the words search may correct a typo to (aslite/spell.py)
-    terms = pdb.terms(spell.MIN_DOCS)
-    save_terms(terms)
-    print(f"{len(terms)} words for search typo correction")
+    # the words search may correct a typo to (aslite/spell.py). reading them scans the whole search
+    # index (~20-40 s), so only the first run of a day does it (the daily one, with arXiv's new papers),
+    # not the hourly ones for imports and embeddings: a new word waits a day at most. till then it is
+    # only judged by its live count (serve.py's docs_of), which keeps real words from being "corrected"
+    t0 = time.time()
+    terms, saved = load_terms()
+    if args.refit or prev is None or terms is None or time.time() - saved > TERMS_HOURS * 3600:
+        terms = pdb.terms(spell.MIN_DOCS)
+        save_terms(terms)
+        print(f"{len(terms)} words for search typo correction")
+        phases['terms'] = time.time() - t0
+    else:
+        print(f"search typo words kept (read {(time.time() - saved) / 3600:.1f} h ago)")
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024  # MB (Linux reports KB)
     put_job('compute', time.time() - t_start, papers=len(pids), embedded=n_emb, peak_mb=round(peak), phases=phases)

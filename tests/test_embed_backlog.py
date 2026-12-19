@@ -82,12 +82,72 @@ def test_pca_is_applied_while_streaming(corpus, monkeypatch):
         assert len(c.vectors(['nope', pids[3]])) == 1
     real = db.EmbeddingCache.matrix
     monkeypatch.setattr(db.EmbeddingCache, 'matrix', lambda self, *a, **k: real(self, *a, **k, chunk=7))
-    got, have = embed.embed_papers(pids, None, 'api:fake', budget=0, dims=4)
+    got, have, _ = embed.embed_papers(pids, None, 'api:fake', budget=0, dims=4)
     assert got.shape == (len(pids), 4) and have.sum() == 50 and not got[~have].any()
     pca = PCA(n_components=4, random_state=0).fit(embed.unit(x))  # the sample is all 50 here
     expect = embed.unit(pca.transform(embed.unit(x)))
     rows = [pids.index(p) for p in pids[:50]]
     assert np.allclose(np.abs(got[rows]), np.abs(expect), atol=1e-4)
+
+
+def test_compute_keeps_the_embedding_rows_and_pca_between_refits(corpus):
+    """a second run keeps the PCA and the rows of papers that had an embedding, adds the ones embedded
+    since (new or backlog papers), and they are what a full run with that PCA would make"""
+    import random
+    import time
+
+    from aslite import embed
+    from conftest import make_paper
+
+    pids = sorted(corpus)
+    rng = np.random.default_rng(0)
+    vec = {p: v for p, v in zip(pids, rng.normal(size=(len(pids), 8)).astype(np.float32), strict=True)}
+    with db.EmbeddingCache('api:fake') as c:
+        c.put(pids[:60], [vec[p] for p in pids[:60]])
+    args = ('--min_df', '1', '--max_df', '1.0', '--embed_model', 'api:fake', '--embed_budget', '0', '--emb_dims', '4')
+
+    def run(*a):
+        code, out = run_script('compute.py', *args, *a)
+        assert code == 0, out
+        db._features_cache.clear()
+        return out, db.load_features()
+
+    out, first = run()
+    pca = first['emb_pca']
+    assert pca['components'].shape == (4, 8) and pca['fit_n'] == 60
+    with db.EmbeddingCache('api:fake') as c:  # the daemon embedded a few more meanwhile, and a new paper
+        c.put(pids[60:63], [vec[p] for p in pids[60:63]])
+    with db.get_papers_db() as pdb:
+        new = make_paper(500, 'vision', random.Random(1))
+        new['_time'] = time.time() + 60
+        pdb.upsert([new])
+    with db.EmbeddingCache('api:fake') as c:
+        c.put([new['_id']], [vec[pids[0]] * 2])
+    out, f = run()
+    assert 'embedding rows: 60 kept, 4 new' in out and 'PCA' not in out
+    assert np.array_equal(f['emb_pca']['components'], pca['components'])
+    mask = np.asarray(f['emb_mask'])
+    assert mask.sum() == 64 and f['pids'][-1] == new['_id']
+    with db.EmbeddingCache('api:fake') as c:
+        done = [f['pids'][i] for i in np.flatnonzero(mask)]
+        expect = embed._project(pca)(c.vectors(done))
+    np.testing.assert_allclose(np.asarray(f['x_emb'])[mask], expect, atol=1e-6)
+    assert not np.asarray(f['x_emb'])[~mask].any()
+    old = [first['ptoi'][p] for p in done if p in first['ptoi'] and first['emb_mask'][first['ptoi'][p]]]
+    kept = [f['ptoi'][first['pids'][i]] for i in old]
+    assert np.array_equal(np.asarray(f['x_emb'])[kept], np.asarray(first['x_emb'])[old])
+    # the coarse index is made from these very rows
+    assert np.all(
+        np.abs(np.asarray(f['x_coarse'])[mask] * f['coarse_scale'] - expect @ f['coarse_proj'])
+        <= f['coarse_scale'] * 0.5 + 1e-5
+    )
+    # many more embedded papers (REFIT_GROWTH), or --refit: fitted again
+    with db.EmbeddingCache('api:fake') as c:
+        c.put(pids[63:], [vec[p] for p in pids[63:]])
+    out, f = run()
+    assert 'fitting the embedding PCA again: many more papers' in out and f['emb_pca']['fit_n'] == len(pids) + 1
+    out, f = run('--refit')
+    assert 'PCA to 4 dims' in out and 'kept,' not in out
 
 
 def test_backlog_order_tagged_then_new_then_old(corpus):

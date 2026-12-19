@@ -37,6 +37,9 @@ x-common: &common
     # unset, such links say the server can't fetch them
     OPENREVIEW_USERNAME: ${OPENREVIEW_USERNAME:-}
     OPENREVIEW_PASSWORD: ${OPENREVIEW_PASSWORD:-}
+    # where papers stand on OpenReview, with the reviewers' ratings, for every venue with public
+    # submissions (openreview_sync.py in the updater, needs the account above). off by default
+    OPENREVIEW_SYNC: ${OPENREVIEW_SYNC:-0}
 
 services:
   arxiv_resanity_web:

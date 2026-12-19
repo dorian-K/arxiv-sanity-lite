@@ -3109,6 +3109,9 @@ def openreview_check():
         return {'review': known}
     if rate_limited('openreview'):
         return too_many('openreview')
+    wait = db.host_backoff_left(o.name)
+    if wait:  # OpenReview asked us to slow down (openreview_sync.py got a 429): not before it said
+        return {'error': f'OpenReview asked us to wait, try again in {int(wait // 60) + 1} minutes.'}, 503
     day_ago = time.time() - 86400
     budget = min(FETCH_LIMIT_USER - db.count_fetches(day_ago, g.user), FETCH_LIMIT_TOTAL - db.count_fetches(day_ago))
     if budget < 1 + REVIEW_MATCHES:
@@ -3126,8 +3129,10 @@ def openreview_check():
             db.log_fetch(g.user, 'review:' + pid)
     except Exception as e:  # down, or rate limiting us: say so, nothing stored
         print("openreview check of %s: %s" % (pid, e))
+        if getattr(e, 'code', None) == 429:  # every process waits as long as it says
+            db.host_backoff(o.name, sources.retry_after(e.headers, 600, sources.MAX_WAIT))
         return {'error': 'OpenReview could not be reached, try again later.'}, 502
-    _refs_db().put_review(pid, matches)
+    _refs_db().put_reviews({pid: matches})
     return {'review': _refs_db().reviews_of([pid])[pid]}
 
 

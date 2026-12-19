@@ -14,7 +14,7 @@ What it adds:
 - a citation graph per paper or tag;
 - offline reading: your reading list and its PDFs on your phone;
 - papers from ACL, PMLR, NeurIPS, CVF, Interspeech and OpenReview, added by link;
-- a check whether a paper is under review on OpenReview (ICLR, TMLR, ...), with its reviewers' ratings;
+- whether a paper is under review or accepted on OpenReview (ICLR, TMLR, ...), with its reviewers' ratings;
 - an MCP server, so Claude and other agents can search and manage your tags;
 - no trackers or third-party requests.
 
@@ -62,6 +62,7 @@ EU law (GDPR, ePrivacy, German imprint duty) is handled in code: double opt-in, 
 - **AI summaries:** MiMo V2.6 Flash through OpenRouter, about $0.001 a paper, picked from 16 models on 11 papers checked by hand. The answer is structured output with a strict JSON schema, and gets checked and asked for again if a field is empty or too long ([aslite/summary.py](aslite/summary.py)).
 - **Agents:** an MCP server at `/mcp` with 16 tools, the same as JSON at `/api` (see `/llms.txt`). `rank_like` ranks every paper against a few examples. claude.ai connects with OAuth; other agents use a token from `/agents`.
 - **Citation graph:** references come from arXiv's HTML version or the PDF, matched by id and title. Force layout on a canvas, citations painted in a web worker.
+- **OpenReview:** a daily job reads every venue with public submissions through OpenReview's API, in pages with their reviews, and matches them to papers by title ([openreview_sync.py](openreview_sync.py)).
 - **Offline:** a service worker and Cache Storage. Read papers' PDFs are shrunk to ~200 kB in the browser.
 - **Stack:** Flask and SQLite; the frontend is Preact and htm as plain ES modules, no build step.
 

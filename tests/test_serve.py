@@ -1388,3 +1388,105 @@ def test_openreview_check(client, corpus, monkeypatch):
     assert sources.review_status('Under review for TMLR', 'TMLR/Submitted') == 'review'
     assert sources.review_status('ICLR 2025 Conference Withdrawn Submission', 'x') == 'withdrawn'
     assert sources.OpenReview.short_name('TMLR/Submitted') == 'TMLR'
+
+
+def test_openreview_sync(corpus, monkeypatch):
+    """openreview_sync.py: a venue's public submissions with their replies, matched to our papers by title"""
+    import io
+    import json
+    import urllib.error
+    import urllib.request
+
+    from conftest import run_script
+
+    from aslite import db, sources
+
+    pdb = db.PapersDB()
+    a, b = pdb.get_many(['2601.00003', '2601.00004']).values()
+    monkeypatch.setenv('OPENREVIEW_USERNAME', 'bot@example.org')
+    monkeypatch.setenv('OPENREVIEW_PASSWORD', 'pw')
+    monkeypatch.setattr(sources.OpenReview, '_token', 'tok')
+    venue = {
+        'submission_name': {'value': 'Submission'},
+        'submission_venue_id': {'value': 'ICLR.cc/2027/Conference/Submission'},
+        'rejected_venue_id': {'value': 'ICLR.cc/2027/Conference/Rejected_Submission'},
+    }
+
+    def sub(i, title, venueid, replies):
+        return {
+            'id': f'Sub{i:07d}',
+            'forum': f'Sub{i:07d}',
+            'cdate': 1790000000000 + i,
+            'content': {'title': {'value': title}, 'venueid': {'value': venueid}},
+            'details': {'replies': replies},
+        }
+
+    rev = lambda r: {
+        'invitations': ['ICLR.cc/2027/Conference/Submission1/-/Official_Review'],
+        'content': {'recommendation': {'value': r}},
+    }  # noqa: E731
+    notes = [
+        sub(1, a['title'], 'ICLR.cc/2027/Conference/Submission', [rev(6), rev(3)]),
+        sub(
+            2,
+            b['title'],
+            'ICLR.cc/2027/Conference',
+            [
+                rev('8: strong accept'),
+                {'invitations': ['x/-/Decision'], 'content': {'decision': {'value': 'Accept (oral)'}}},
+            ],
+        ),
+        sub(3, 'A paper that is nowhere here at all', 'ICLR.cc/2027/Conference/Submission', []),
+    ]
+    calls = []
+
+    def fake_urlopen(req, timeout=None):
+        url = req.full_url
+        calls.append(url)
+        if '/groups?id=ICLR' in url:
+            return io.BytesIO(json.dumps({'groups': [{'id': 'ICLR.cc/2027/Conference', 'content': venue}]}).encode())
+        if '/groups?id=active_venues' in url:
+            return io.BytesIO(
+                json.dumps({'groups': [{'members': ['ICLR.cc/2027/Conference', 'Hidden/2027']}]}).encode()
+            )
+        if '/groups?id=Hidden' in url:
+            return io.BytesIO(json.dumps({'groups': [{'id': 'Hidden/2027', 'content': {}}]}).encode())
+        if 'invitation=ICLR' in url and 'details=replies' in url:
+            return io.BytesIO(json.dumps({'notes': notes}).encode())
+        if 'invitation=Hidden' in url:
+            return io.BytesIO(b'{"notes": []}')
+        raise AssertionError(url)
+
+    monkeypatch.setattr(urllib.request, 'urlopen', fake_urlopen)
+    with db.get_refs_db() as rdb:  # a submission found before, at another venue: it stays
+        rdb.put_reviews(
+            {a['_id']: [{'id': 'Old0000001', 'venue': 'ICLR 2026', 'status': 'rejected', 'ratings': [], 't': 1}]}
+        )
+    code, out = run_script('openreview_sync.py', '--once')
+    assert code == 0, out
+    assert '3 public submissions, 2 under review, 2 of our papers' in out
+    with db.get_refs_db() as rdb:
+        got = rdb.reviews_of([a['_id'], b['_id']])
+        (new_a, old_a), (sb,) = got[a['_id']]['matches'], got[b['_id']]['matches']
+        assert (new_a['venue'], new_a['status'], new_a['ratings'], old_a['id']) == (
+            'ICLR 2027',
+            'review',
+            [6, 3],
+            'Old0000001',
+        )
+        assert (sb['status'], sb['decision'], sb['ratings']) == ('accepted', 'Accept (oral)', [8])
+        assert rdb.venue_synced('Hidden/2027')[1:] == (0, 0)
+    # the next round: nothing due, only the list of venues is asked for
+    n = len(calls)
+    assert run_script('openreview_sync.py', '--once')[0] == 0
+    assert len(calls) == n + 1
+
+    # a 429: every process waits as long as it says, the web check too
+    def busy(req, timeout=None):
+        raise urllib.error.HTTPError(req.full_url, 429, 'slow down', {'Retry-After': '120'}, None)
+
+    monkeypatch.setattr(urllib.request, 'urlopen', busy)
+    slept = []
+    monkeypatch.setattr('time.sleep', lambda s: slept.append(s))
+    code, out = run_script('openreview_sync.py', '--venue', 'ICLR.cc/2027/Conference')
+    assert 115 < db.host_backoff_left('openreview') <= 120 and max(slept) > 100

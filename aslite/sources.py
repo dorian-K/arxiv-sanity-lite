@@ -554,13 +554,14 @@ class OpenReview(Source):
             return {}
         return {'Authorization': 'Bearer ' + self.token()}
 
-    def api(self, base, path, params):
-        """GET from the API (one request, inside the caller's slot), logged in; a 429 raises, as any error"""
+    def api(self, base, path, params, timeout=60):
+        """GET from the API (one request, inside the caller's slot), logged in; a 429 raises, as any error
+        (openreview_sync.py waits as long as it says, outside the slot, see db.host_backoff)"""
         url = base + path + '?' + urllib.parse.urlencode(params)
         for again in (False, True):
             req = urllib.request.Request(url, headers={'User-Agent': USER_AGENT, **self.headers(url)})
             try:
-                with urllib.request.urlopen(req, timeout=60) as r:
+                with urllib.request.urlopen(req, timeout=timeout) as r:
                     return json.load(r)
             except urllib.error.HTTPError as e:
                 if e.code == 401 and not again:
@@ -604,36 +605,83 @@ class OpenReview(Source):
         return out
 
     def review(self, note):
-        """
-        where a submission stands, from its forum (one request, inside the caller's slot): {id, url, venue
-        (short, "ICLR 2027"), status (review | accepted | rejected | withdrawn | desk rejected), decision,
-        ratings (the reviewers' scores that are public, numbers), t (submitted, unix time)}
-        """
+        """where a submission stands, from its forum (one request, inside the caller's slot): see review_of"""
         got = self.api(self.API[0], '/notes', {'forum': note['id']})  # the submission and every reply to it
-        replies = [n for n in (got or {}).get('notes') or [] if n.get('id') != note['id']]
+        return self.review_of(note, [n for n in (got or {}).get('notes') or [] if n.get('id') != note['id']])
+
+    def review_of(self, note, replies, venue=None):
+        """
+        {id, url, venue (short, "ICLR 2027"), status (review | accepted | rejected | withdrawn | desk rejected),
+        decision, ratings (the reviewers' public scores, numbers), t (submitted, unix time)} of a submission
+        and its replies. venue: its venue group's content (venue_info), which names the venueid of each status
+        """
         ratings, decision = [], ''
         for r in replies:
             inv = ' '.join(r.get('invitations') or [r.get('invitation') or ''])
             c = r.get('content') or {}
-            if inv.endswith('Official_Review') or '/-/Official_Review' in inv:
-                m = re.match(r'\s*(\d+(?:\.\d+)?)', str(self._value(c, 'rating', False) or ''))
+            if re.search(r'/-/Official_Review\b', inv):
+                score = next((self._value(c, k, False) for k in RATING_KEYS if self._value(c, k, False)), '')
+                m = re.match(r'\s*(\d+(?:\.\d+)?)', str(score))
                 if m:
                     ratings.append(float(m.group(1)) if '.' in m.group(1) else int(m.group(1)))
-            elif inv.endswith('/-/Decision') or '/-/Decision' in inv:
+            elif re.search(r'/-/Decision\b', inv):
                 decision = str(self._value(c, 'decision', False) or '')
         c = note.get('content') or {}
-        venue = ' '.join(str(self._value(c, 'venue', False) or '').split())
+        text = ' '.join(str(self._value(c, 'venue', False) or '').split())
         venueid = str(self._value(c, 'venueid', False) or '')
+        status = None
+        if venue:  # the venue says which venueid means what
+            ids = {
+                venue.get('withdrawn_venue_id'): 'withdrawn',
+                venue.get('desk_rejected_venue_id'): 'desk rejected',
+                venue.get('rejected_venue_id'): 'rejected',
+                venue.get('submission_venue_id'): 'review',
+                venue.get('id'): 'accepted',
+            }
+            status = ids.get(venueid) if venueid else None
+            if status == 'review' and decision:
+                status = review_status('', '', decision)
         return {
             'id': note['id'],
             'url': self.abs_url('openreview:' + note['id']),
-            'venue': self.short_name(venueid) or venue,
-            'venue_full': venue,
-            'status': review_status(venue, venueid, decision),
+            'venue': self.short_name(venueid or (venue or {}).get('id', '')) or text,
+            'venue_full': text,
+            'status': status or review_status(text, venueid, decision),
             'decision': decision,
             'ratings': ratings,
             't': int((note.get('cdate') or note.get('tcdate') or 0) // 1000),
         }
+
+    def venue_ids(self, group='active_venues'):
+        """the venue ids OpenReview lists (active_venues: those running now; venues: every one), one request"""
+        got = self.api(self.API[0], '/groups', {'id': group})
+        groups = (got or {}).get('groups') or []
+        return list(groups[0].get('members') or []) if groups else []
+
+    def venue_info(self, venue_id):
+        """a venue group's content as plain values ({submission_name, submission_venue_id, ...}, plus its id),
+        or None if it isn't readable. one request"""
+        try:
+            got = self.api(self.API[0], '/groups', {'id': venue_id})
+        except urllib.error.HTTPError as e:
+            if e.code in (403, 404):
+                return None
+            raise
+        groups = (got or {}).get('groups') or []
+        if not groups:
+            return None
+        content = groups[0].get('content') or {}
+        info = {k: v.get('value') if isinstance(v, dict) else v for k, v in content.items()}
+        return dict(info, id=venue_id)
+
+    def submissions(self, venue, offset, limit):
+        """one page of a venue's submissions that this account can read (the public ones), each with its
+        replies (reviews, decision), as OpenReview's docs fetch them: one request"""
+        name = venue.get('submission_name') or 'Submission'
+        inv = venue.get('submission_id') or f"{venue['id']}/-/{name}"
+        params = {'invitation': inv, 'details': 'replies', 'offset': offset, 'limit': limit}
+        got = self.api(self.API[0], '/notes', params, timeout=300)
+        return (got or {}).get('notes') or []
 
     @staticmethod
     def short_name(venueid):
@@ -705,6 +753,24 @@ class OpenReview(Source):
                 return rdb.license_of(pid) or ''
         except Exception:
             return ''
+
+
+# where a venue's reviews keep their score: ICLR's 'rating', others 'recommendation' and the like
+RATING_KEYS = ('rating', 'recommendation', 'overall_rating', 'overall_assessment', 'overall_recommendation', 'score')
+MAX_WAIT = 3600  # s: the longest a Retry-After of OpenReview's is taken for (db.host_backoff)
+
+
+def retry_after(headers, default, cap):
+    """the seconds a Retry-After header asks for (a number of seconds or a date), else default; at most cap"""
+    v = (headers or {}).get('Retry-After') if headers is not None else None
+    try:
+        secs = float(v)
+    except (TypeError, ValueError):
+        try:
+            secs = calendar.timegm(time.strptime(v, '%a, %d %b %Y %H:%M:%S GMT')) - time.time()
+        except (TypeError, ValueError):
+            secs = default
+    return max(1, min(cap, secs))
 
 
 def review_status(venue, venueid, decision=''):

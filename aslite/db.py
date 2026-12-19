@@ -1492,6 +1492,22 @@ def host_slot(name, pause):
             fcntl.flock(f, fcntl.LOCK_UN)
 
 
+def host_backoff(name, seconds):
+    """a site asked us to wait (429 Retry-After): no process sends it anything for that long (host_backoff_left)"""
+    os.makedirs(DATA_DIR, exist_ok=True)
+    with open(os.path.join(DATA_DIR, f'{name}.backoff'), 'w') as f:
+        f.write(str(time.time() + seconds))
+
+
+def host_backoff_left(name):
+    """the seconds still to wait before asking the site again (0: go ahead)"""
+    try:
+        with open(os.path.join(DATA_DIR, f'{name}.backoff')) as f:
+            return max(0.0, float(f.read() or 0) - time.time())
+    except (OSError, ValueError):
+        return 0.0
+
+
 def hold_heavy_lock():
     """
     for compute.py: waits until no embed_daemon.py session runs, and keeps it from starting one
@@ -2074,6 +2090,12 @@ CREATE TABLE IF NOT EXISTS reviews (
     t REAL NOT NULL,          -- when
     data TEXT NOT NULL        -- JSON list of its submissions there, newest first (sources.OpenReview.review)
 );
+CREATE TABLE IF NOT EXISTS review_venues (
+    venue TEXT PRIMARY KEY,   -- an OpenReview venue openreview_sync.py read (e.g. ICLR.cc/2027/Conference)
+    t REAL NOT NULL,          -- when, all its pages
+    n INTEGER NOT NULL,       -- its submissions we could read (0: they aren't public)
+    open INTEGER NOT NULL     -- of those, still under review
+);
 """
 
 
@@ -2222,12 +2244,29 @@ class RefsDB:
                 out[row[0]] = dict(zip((*SUMMARY_KEYS, 'model', 'source', 'status', 'tries'), row[1:], strict=True))
         return out
 
-    def put_review(self, pid, matches):
-        """what a check on OpenReview found for a paper (a list, empty if nothing)"""
+    def put_reviews(self, found):
+        """{pid: [submissions]} found on OpenReview: each replaces the one with its id, the others stay
+        (a paper's other venues), newest first; a paper with nothing found is marked checked"""
+        now = time.time()
+        with self.con:
+            have = self.reviews_of(found)
+            for pid, subs in found.items():
+                ids = {s['id'] for s in subs}
+                keep = [s for s in (have.get(pid) or {}).get('matches', []) if s['id'] not in ids]
+                merged = sorted(keep + list(subs), key=lambda s: -s.get('t', 0))
+                self.con.execute(
+                    'INSERT OR REPLACE INTO reviews (pid, t, data) VALUES (?, ?, ?)', (pid, now, json.dumps(merged))
+                )
+
+    def venue_synced(self, venue):
+        """(when, submissions, still open) of a venue openreview_sync.py read, or None"""
+        return self.con.execute('SELECT t, n, open FROM review_venues WHERE venue = ?', (venue,)).fetchone()
+
+    def put_venue(self, venue, n, still_open):
         with self.con:
             self.con.execute(
-                'INSERT OR REPLACE INTO reviews (pid, t, data) VALUES (?, ?, ?)',
-                (pid, time.time(), json.dumps(matches)),
+                'INSERT OR REPLACE INTO review_venues (venue, t, n, open) VALUES (?, ?, ?, ?)',
+                (venue, time.time(), n, still_open),
             )
 
     def reviews_of(self, pids):

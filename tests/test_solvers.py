@@ -116,6 +116,43 @@ def test_native_rough_pass_picks_what_numpy_picks(with_index, built, monkeypatch
     assert set(np.argsort(-rough)[:25]) <= set(got['native']) and set(np.argsort(-rough)[:25]) <= set(got['numpy'])
 
 
+def rough_top_reference(x8, scale, q, lo, hi, ok, k):
+    """fastscore_rough_top's rule in numpy: int8 query, exact int32 scores, everything from the k-th best's bin"""
+    qs = np.asarray(q, dtype=np.float32) * scale
+    q8 = np.round(qs / (np.abs(qs).max() or 1.0) * 127).astype(np.int8)
+    s = x8[lo:hi].astype(np.int64) @ q8.astype(np.int64)
+    dims = x8.shape[1]
+    off, shift = 127 * 127 * dims, 0
+    while ((2 * off + 1) >> shift) >= 1 << 16:
+        shift += 1
+    b = (s[ok] + off) >> shift
+    kth = np.sort(b)[::-1][min(k, len(b)) - 1]
+    return np.flatnonzero(ok & ((s + off) >> shift >= kth))
+
+
+@pytest.mark.parametrize('dims', [None, 24])  # all (the AVX2 loop where the CPU has it), and the plain one
+def test_native_rough_pass_is_exact(with_index, built, monkeypatch, dims):
+    """the native pass's picks are exactly its rule's, masked rows (never read) left out"""
+    from aslite import scoring
+
+    f = dict(with_index)
+    m, _ = rank.fit(f, vision_pids(f)[:3], sketch=False)
+    q = rank.coarse_query(f, m)
+    if dims:
+        f['x_coarse'] = np.ascontiguousarray(f['x_coarse'][:, :dims])
+        f['coarse_scale'], q = f['coarse_scale'][:dims], q[:dims]
+    monkeypatch.setattr(scoring, 'SCORER', 'native')
+    rng = np.random.default_rng(0)
+    n = len(f['pids'])
+    for density in (1.0, 0.5, 0.1):
+        ok = rng.random(n) < density
+        for k in (1, 10, 40):
+            want = rough_top_reference(f['x_coarse'], f['coarse_scale'], q, 0, n, ok, k)
+            np.testing.assert_array_equal(scoring.rough_top(f, q, None, ok, k), want)
+            want = rough_top_reference(f['x_coarse'], f['coarse_scale'], q, 30, 100, ok[30:100], k)
+            np.testing.assert_array_equal(scoring.rough_top(f, q, slice(30, 100), ok[30:100].copy(), k), want)
+
+
 def test_a_prepared_background_trains_the_same_model(features, built, monkeypatch):
     """the fixed random papers laid out once (native) give the model sklearn trains on the same rows"""
     f = with_fake_embeddings(features)

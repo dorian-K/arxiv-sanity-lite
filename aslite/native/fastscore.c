@@ -11,9 +11,24 @@
 #define API_VERSION 1
 int fastscore_version(void) { return API_VERSION; }
 
-static void rough_plain(const int8_t *index, int dims, int64_t lo, int64_t n, const int8_t *q, int32_t *s) {
+/* the rough pass reads its rows in order, and asks for each one's memory ROUGH_AHEAD rows early, whether
+   ok or not (on 657k x 256 int8 the scan took ~30% less time; skipping the rows ok leaves out did more).
+   Asking only for ok rows, or for the next ROUGH_AHEAD ok rows, was no faster */
+enum { ROUGH_AHEAD = 16 };
+#define ROUGH_PREFETCH(x, i)                                                                              \
+    if ((i) + ROUGH_AHEAD < n)                                                                            \
+        for (int o = 0; o < dims; o += 64) __builtin_prefetch((x) + ROUGH_AHEAD * (int64_t)dims + o)
+
+/* rough scores of rows lo..lo+n-1 into s; rows left out by ok (ok[i] == 0) aren't read and get INT32_MIN */
+static void rough_plain(const int8_t *index, int dims, int64_t lo, int64_t n, const uint8_t *ok, const int8_t *q,
+                        int32_t *s) {
     for (int64_t i = 0; i < n; i++) {
+        if (ok && !ok[i]) {
+            s[i] = INT32_MIN;
+            continue;
+        }
         const int8_t *x = index + (lo + i) * (int64_t)dims;
+        ROUGH_PREFETCH(x, i);
         int32_t acc = 0;
 #pragma omp simd reduction(+ : acc)
         for (int j = 0; j < dims; j++) acc += (int16_t)x[j] * (int16_t)q[j];
@@ -24,11 +39,16 @@ static void rough_plain(const int8_t *index, int dims, int64_t lo, int64_t n, co
 #if defined(__x86_64__)
 #include <immintrin.h>
 __attribute__((target("avx2"))) static void rough_avx2(const int8_t *index, int dims, int64_t lo, int64_t n,
-                                                       const int8_t *q, int32_t *s) {
+                                                       const uint8_t *ok, const int8_t *q, int32_t *s) {
     __m256i qv[16];  /* dims <= 256, a multiple of 16 */
     for (int b = 0; b < dims / 16; b++) qv[b] = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(q + 16 * b)));
     for (int64_t i = 0; i < n; i++) {
+        if (ok && !ok[i]) {
+            s[i] = INT32_MIN;
+            continue;
+        }
         const int8_t *x = index + (lo + i) * (int64_t)dims;
+        ROUGH_PREFETCH(x, i);
         __m256i acc = _mm256_setzero_si256();
         for (int b = 0; b < dims / 16; b++)
             acc = _mm256_add_epi32(acc, _mm256_madd_epi16(_mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(x + 16 * b))), qv[b]));
@@ -60,10 +80,10 @@ int64_t fastscore_rough_top(const int8_t *index, int dims, int64_t lo, int64_t h
     }
 #if defined(__x86_64__)
     if (dims % 16 == 0 && dims <= 256 && __builtin_cpu_supports("avx2"))
-        rough_avx2(index, dims, lo, n, q, s);
+        rough_avx2(index, dims, lo, n, ok, q, s);
     else
 #endif
-        rough_plain(index, dims, lo, n, q, s);
+        rough_plain(index, dims, lo, n, ok, q, s);
     /* the scores' range bounds the histogram: |score| <= 127 * 127 * dims */
     enum { BINS = 1 << 16 };
     static __thread int64_t *hist = NULL;
@@ -74,8 +94,7 @@ int64_t fastscore_rough_top(const int8_t *index, int dims, int64_t lo, int64_t h
     while ((span >> shift) >= BINS) shift++;
     int64_t off = (int64_t)127 * 127 * dims;
     for (int64_t i = 0; i < n; i++) {
-        if (ok && !ok[i]) { s[i] = INT32_MIN; continue; }
-        hist[(s[i] + off) >> shift]++;
+        if (s[i] != INT32_MIN) hist[(s[i] + off) >> shift]++;
     }
     int64_t seen = 0;
     int b = BINS - 1;

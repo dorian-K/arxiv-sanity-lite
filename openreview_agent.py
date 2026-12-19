@@ -5,15 +5,15 @@ sees only data/openreview: a breach elsewhere can't reach the login (user reques
 through openreview.sqlite there and never parses papers; aslite/sources.py and openreview_ingest.py do.
 
 - wanted: forum ids others asked for (a link added on the site, a PDF): fetched into notes and pdfs/
-- with OPENREVIEW_SYNC=1, every active venue's submissions with their reviews, the bulk way OpenReview's
+- with OPENREVIEW_SYNC=1, every venue's public submissions with their reviews, the bulk way OpenReview's
   docs ask for (pages, one request at a time): a venue under review daily, a decided one monthly, one
-  whose submissions are hidden weekly; --all once also every past venue (a day or more)
+  whose submissions are hidden weekly, a past one (no longer active) once: the first round takes a day or more
 
 Only what everyone may read is kept: the account can read confidential submissions and reviews (ones the
 admin reviews, their own). Reviews are trimmed to their short fields (ratings, decision). One request per
 PAUSE seconds; a 429 waits as long as its Retry-After says.
 
-    python openreview_agent.py [--all] [--venue ICLR.cc/2026/Conference --dry-run]
+    python openreview_agent.py [--venue ICLR.cc/2026/Conference [--dry-run]]
 """
 
 import json
@@ -181,7 +181,7 @@ def main(args):
         vid = args[args.index('--venue') + 1]
         print(vid, sync_venue(con, vid, '--dry-run' in args))
         return
-    sync, every, next_round = os.environ.get('OPENREVIEW_SYNC') == '1', '--all' in args, 0.0
+    sync, next_round = os.environ.get('OPENREVIEW_SYNC') == '1', 0.0
     while True:
         open(os.path.join(DIR, 'alive'), 'w').close()  # the others see it runs (sources.OpenReview.unavailable)
         try:
@@ -192,8 +192,8 @@ def main(args):
             next_round = time.time() + ROUND
             try:
                 active = get(API[0] + '/groups', {'id': 'active_venues'})['groups'][0]['members']
-                past = get(API[0] + '/groups', {'id': 'venues'})['groups'][0]['members'] if every else []
-                for vid in dict.fromkeys(active + past):
+                past = get(API[0] + '/groups', {'id': 'venues'})['groups'][0]['members']
+                for vid in dict.fromkeys(active + past):  # the running ones first
                     if due(con, vid, set(active)):
                         try:
                             print(vid, sync_venue(con, vid), flush=True)

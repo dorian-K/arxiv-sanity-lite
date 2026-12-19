@@ -1310,3 +1310,81 @@ def test_papers_from_openreview(client, corpus, monkeypatch):
         assert refs.merge_twins(pdb, rdb) == [(pid, nips)]
         assert pid not in pdb and refs.merge_twins(pdb, rdb) == []
     assert db.get_tags('alice')['or2'] == {nips}
+
+
+def test_openreview_check(client, corpus, monkeypatch):
+    """a paper looked up on OpenReview on request: title search, then its forum's ratings; cached, shown on cards"""
+    import io
+    import json
+    import urllib.request
+
+    from aslite import db, sources
+
+    pid = '2601.00003'
+    paper = db.PapersDB().get_many([pid])[pid]
+    monkeypatch.delenv('OPENREVIEW_USERNAME', raising=False)
+    assert client.post('/openreview/check', data={'pid': pid}).status_code == 403  # visitors: no
+    login(client)
+    assert client.get('/ui/me').get_json()['openreview'] is False
+    assert 'account' in client.post('/openreview/check', data={'pid': pid}).get_json()['error']
+
+    monkeypatch.setenv('OPENREVIEW_USERNAME', 'bot@example.org')
+    monkeypatch.setenv('OPENREVIEW_PASSWORD', 'pw')
+    monkeypatch.setattr(sources.OpenReview, '_token', 'tok')
+    sub = {
+        'id': 'Sub0000001',
+        'forum': 'Sub0000001',
+        'cdate': 1790000000000,
+        'content': {
+            'title': {'value': paper['title'].upper()},  # anonymous: no authors
+            'venue': {'value': 'ICLR 2027 Conference Submission'},
+            'venueid': {'value': 'ICLR.cc/2027/Conference/Submission'},
+        },
+    }
+    other = dict(sub, id='Other00001', forum='Other00001', content=dict(sub['content'], title={'value': 'Unrelated'}))
+    review = lambda r: {  # noqa: E731
+        'id': 'r' + str(r),
+        'forum': 'Sub0000001',
+        'invitations': ['ICLR.cc/2027/Conference/Submission9/-/Official_Review'],
+        'content': {'rating': {'value': r}},
+    }
+    replies = [
+        review(6),
+        review('8: accept, good paper'),
+        {'id': 'c1', 'invitations': ['x/-/Official_Comment'], 'content': {}},
+    ]
+    calls = []
+
+    def fake_urlopen(req, timeout=None):
+        url = req.full_url
+        calls.append(url)
+        if '/notes/search' in url:
+            return io.BytesIO(json.dumps({'notes': [other, sub]}).encode())
+        if 'forum=Sub0000001' in url:
+            return io.BytesIO(json.dumps({'notes': [sub, *replies]}).encode())
+        raise AssertionError(url)
+
+    monkeypatch.setattr(urllib.request, 'urlopen', fake_urlopen)
+    assert client.get('/ui/me').get_json()['openreview'] is True
+    got = client.post('/openreview/check', data={'pid': pid}).get_json()['review']
+    (m,) = got['matches']
+    assert (m['venue'], m['status'], m['ratings'], m['url']) == (
+        'ICLR 2027',
+        'review',
+        [6, 8],
+        'https://openreview.net/forum?id=Sub0000001',
+    )
+    assert len(calls) == 2
+    # asked again soon: from refs.sqlite, no request
+    assert client.post('/openreview/check', data={'pid': pid}).get_json()['review']['matches'] == [m]
+    assert len(calls) == 2
+    # cards carry it, for visitors too
+    card = client.get('/ui/list?rank=pid&pid=' + pid).get_json()
+    cards = [c for c in card['papers'] if c['id'] == pid]
+    assert cards and cards[0]['review']['matches'][0]['status'] == 'review'
+
+    assert sources.review_status('Submitted to ICLR 2025', 'ICLR.cc/2025/Conference/Rejected_Submission') == 'rejected'
+    assert sources.review_status('ICLR 2025 Poster', 'ICLR.cc/2025/Conference') == 'accepted'
+    assert sources.review_status('Under review for TMLR', 'TMLR/Submitted') == 'review'
+    assert sources.review_status('ICLR 2025 Conference Withdrawn Submission', 'x') == 'withdrawn'
+    assert sources.OpenReview.short_name('TMLR/Submitted') == 'TMLR'

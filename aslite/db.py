@@ -2069,6 +2069,11 @@ CREATE TABLE IF NOT EXISTS summaries (
 );
 -- summaries_since counts the day's summaries on every /summaries request: without it, a scan of every summary
 CREATE INDEX IF NOT EXISTS summaries_t ON summaries(t);
+CREATE TABLE IF NOT EXISTS reviews (
+    pid TEXT PRIMARY KEY,     -- a paper someone checked on OpenReview, not who (serve.py /openreview/check)
+    t REAL NOT NULL,          -- when
+    data TEXT NOT NULL        -- JSON list of its submissions there, newest first (sources.OpenReview.review)
+);
 """
 
 
@@ -2215,6 +2220,25 @@ class RefsDB:
             )
             for row in self.con.execute(q, chunk):
                 out[row[0]] = dict(zip((*SUMMARY_KEYS, 'model', 'source', 'status', 'tries'), row[1:], strict=True))
+        return out
+
+    def put_review(self, pid, matches):
+        """what a check on OpenReview found for a paper (a list, empty if nothing)"""
+        with self.con:
+            self.con.execute(
+                'INSERT OR REPLACE INTO reviews (pid, t, data) VALUES (?, ?, ?)',
+                (pid, time.time(), json.dumps(matches)),
+            )
+
+    def reviews_of(self, pids):
+        """{pid: {'t': when checked, 'matches': [...]}} of the papers that were checked on OpenReview"""
+        out = {}
+        pids = list(pids)
+        for i in range(0, len(pids), 500):
+            chunk = pids[i : i + 500]
+            q = 'SELECT pid, t, data FROM reviews WHERE pid IN (%s)' % ','.join('?' * len(chunk))
+            for pid, t, data in self.con.execute(q, chunk):
+                out[pid] = {'t': t, 'matches': json.loads(data)}
         return out
 
     def summary_of(self, pid):

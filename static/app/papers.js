@@ -1,6 +1,6 @@
 // paper cards and what goes with them: votes, tags, notes, the AI summary tabs, the digest's
 // sections, the tag check and the model's words. used by the list, the digest and inspect
-import { html, useState, useEffect, useRef, useContext, createContext, store, api, load, tagRequest, me, navigate, costly } from 'app/lib';
+import { html, useState, useEffect, useRef, useContext, createContext, store, api, load, tagRequest, me, navigate, costly, busy, idle } from 'app/lib';
 import { MathText } from 'app/math';
 import { markdown, plainText } from 'app/markdown';
 import { mark } from 'app/highlight';
@@ -293,6 +293,57 @@ const QuickVote = ({ pid, tag, state, onChange, compact }) => {
         </div>`;
 };
 
+// the paper's link, to send to someone: the phone's share sheet where there is one, else the clipboard
+const SHARES = typeof navigator !== 'undefined' && navigator.share && window.matchMedia('(pointer: coarse)').matches;
+const ShareLink = ({ p }) => {
+    const [done, setDone] = useState('');
+    const say = msg => { setDone(msg); setTimeout(() => setDone(''), 2000); };
+    const click = () => {
+        const url = new URL(p.url, window.location.href).href;
+        if (SHARES) { navigator.share({ title: p.title, url }).catch(() => {}); return; }
+        if (navigator.clipboard) navigator.clipboard.writeText(url).then(() => say('✓ copied'), () => window.prompt('Copy this link:', url));
+        else window.prompt('Copy this link:', url);
+    };
+    return html`<button type="button" class="linkbtn" onClick=${click}
+        title=${SHARES ? "send the link to the paper's page (" + (p.source || 'arXiv') + ')' : "copy the link to the paper's page (" + (p.source || 'arXiv') + ')'}>
+        ${done || (SHARES ? 'share' : 'copy link')}</button>`;
+};
+
+// what a check on OpenReview found (sources.OpenReview.review): one line per paper, the latest submission
+const REVIEW_STATUS = { review: 'Under review at', accepted: 'Accepted at', rejected: 'Rejected at', withdrawn: 'Withdrawn from', 'desk rejected': 'Desk rejected at' };
+const avg = xs => (xs.reduce((a, b) => a + b, 0) / xs.length).toFixed(1);
+const checkedOn = r => new Date(r.t * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+const Review = ({ r, again }) => {
+    const [s, ...older] = r.matches;
+    return html`<div class=${'rel_review st-' + s.status.replace(' ', '-')}>
+        <a href=${s.url} title=${'on OpenReview: ' + (s.venue_full || s.venue) + (s.decision ? ' (' + s.decision + ')' : '') + ', checked ' + checkedOn(r)}>
+            ${REVIEW_STATUS[s.status] || ''} ${s.venue}</a>
+        ${s.ratings.length ? html` <span class="rel_ratings" title="the reviewers' ratings, as public on OpenReview (the venue's own scale)">
+            · ratings ${s.ratings.join(', ')} (avg ${avg(s.ratings)})</span>`
+        : s.status === 'review' ? html` <span class="rel_ratings">· no reviews public yet</span>` : null}
+        ${older.map(o => html` <span class="rel_ratings">· earlier: <a href=${o.url}>${o.venue}</a> (${o.status})</span>`)}
+        ${again}</div>`;
+};
+// asks the server to look the paper up on OpenReview (logged-in users, one click per paper)
+const useReview = p => {
+    const [review, setReview] = useState(p.review || null);
+    const [state, setState] = useState({ busy: false, error: '' });
+    const check = async () => {
+        setState({ busy: true, error: '' });
+        busy('Asking OpenReview about this paper…');
+        try {
+            const r = await api('/openreview/check', { pid: p.id });
+            setReview(r.review);
+            setState({ busy: false, error: '' });
+        } catch (e) {
+            setState({ busy: false, error: e.message });
+        } finally {
+            idle();
+        }
+    };
+    return [review, state, check];
+};
+
 export const Paper = ({ paper: p, quickTag, tagFit }) => {
     const page = useContext(Page);
     const canEdit = page.canEdit;
@@ -309,6 +360,9 @@ export const Paper = ({ paper: p, quickTag, tagFit }) => {
     const [expanded, setExpanded] = useState(false); // one paper opened in the compact view
     const compactView = view.use() === 'compact';
     const ai = useAiSummary(p);
+    const [review, reviewing, checkReview] = useReview(p);
+    const canCheck = m.logged_in && m.openreview;
+    const found = review && review.matches.length ? review : null;
     const aboutTab = about.use();
     const [chosenTab, setChosenTab] = useState(null);
     const [askDefault, setAskDefault] = useState(false);
@@ -389,6 +443,7 @@ export const Paper = ({ paper: p, quickTag, tagFit }) => {
             ${utags.length ? html`<span class="rel_saved" title=${'saved to ' + utags.join(', ')}>★</span>` : null}
             ${note ? html`<span class="rel_note_c" title=${'your note: ' + plainText(note)}>✎ ${plainText(note)}</span>` : null}
             ${p.venue ? html`<span class="rel_venue_c" title=${p.venue + ' (' + venueNote(p) + ')'}>✓</span>` : null}
+            ${found ? html`<span class="rel_venue_c" title=${(REVIEW_STATUS[found.matches[0].status] || '') + ' ' + found.matches[0].venue + ' (OpenReview)'}>📝</span>` : null}
             <span class="rel_time">${p.time}</span>
             ${readBox}
             ${canEdit && quickTag ? html`<${QuickVote} pid=${p.id} tag=${quickTag} state=${state} onChange=${onVote} compact />` : null}
@@ -417,6 +472,8 @@ export const Paper = ({ paper: p, quickTag, tagFit }) => {
             <span class="rel_tags">${p.tags}</span>
         </div>
         ${p.venue ? html`<div class="rel_venue" title=${venueNote(p)[0].toUpperCase() + venueNote(p).slice(1)}>✓ ${p.venue} <span class="rel_venue_note">(${p.venue_note})</span></div>` : null}
+        ${found ? html`<${Review} r=${found} again=${canCheck ? html` <button type="button" class="linkbtn rel_review_again" disabled=${reviewing.busy}
+            onClick=${checkReview} title="check OpenReview again: reviews and decisions come in over weeks">↻</button>` : null} />` : null}
         ${canEdit && quickTag ? html`
         <${QuickVote} pid=${p.id} tag=${quickTag} state=${state} onChange=${onVote} />` : null}
         ${canEdit ? html`
@@ -455,6 +512,12 @@ export const Paper = ({ paper: p, quickTag, tagFit }) => {
             <a class="rel_more" ...${costly('similar', p.id)}>similar</a>
             <a class="crawl" href=${'/p/' + p.id} tabindex="-1" aria-hidden="true">${p.title}</a>
             <a ...${costly('graph', p.id)} title="what it cites and what cites it, as a graph to explore">graph</a>
+            <${ShareLink} p=${p} />
+            ${canCheck && !found ? html`<button type="button" class=${'linkbtn' + (review ? ' muted' : '')} disabled=${reviewing.busy} onClick=${checkReview}
+                title=${(review ? 'nothing found on ' + checkedOn(review) + '; check again. ' : '')
+                    + 'Whether it is under review or decided on OpenReview (ICLR, TMLR, ...), with the reviewers\' ratings. Only venues that show submissions can be found: ACL Rolling Review, NeurIPS and ICML keep theirs hidden until they are decided'}>
+                ${reviewing.busy ? 'asking OpenReview…' : review ? 'not on OpenReview' : 'on OpenReview?'}</button>` : null}
+            ${reviewing.error ? html`<span class="form-error rel_review_err">${reviewing.error}</span>` : null}
             ${p.cites ? html`<a class="rel_cites" ...${costly('citing', p.id)}
                 title=${`cited by at least ${p.cites} ${p.cites === 1 ? 'paper' : 'papers'}: only those whose references this site has read, so a lower bound; click for the list`}>❝ ${p.cites}+</a>` : null}
             ${canEdit && !note && !editingNote ? html`<button class="linkbtn" title="a note for yourself on this paper (only you see it)"

@@ -14,6 +14,7 @@ What it adds:
 - a citation graph per paper or tag;
 - offline reading: your reading list and its PDFs on your phone;
 - papers from ACL, PMLR, NeurIPS, CVF, Interspeech and OpenReview, added by link;
+- a check whether a paper is under review on OpenReview (ICLR, TMLR, ...), with its reviewers' ratings;
 - an MCP server, so Claude and other agents can search and manage your tags;
 - no trackers or third-party requests.
 

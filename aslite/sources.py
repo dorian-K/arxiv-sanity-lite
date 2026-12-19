@@ -588,12 +588,69 @@ class OpenReview(Source):
                     break
         return out
 
+    def search(self, title):
+        """the submissions (paper dicts of `paper`, each with its note as '_note') whose text matches a title,
+        one request to API 2 (venues since 2023), inside the caller's slot. the caller checks the titles"""
+        got = self.api(
+            self.API[0],
+            '/notes/search',
+            {'term': title, 'content': 'all', 'group': 'all', 'source': 'forum', 'limit': 10},
+        )
+        out = []
+        for note in (got or {}).get('notes') or []:
+            paper = self.paper(note, remember=False)
+            if paper:
+                out.append(dict(paper, _note=note))
+        return out
+
+    def review(self, note):
+        """
+        where a submission stands, from its forum (one request, inside the caller's slot): {id, url, venue
+        (short, "ICLR 2027"), status (review | accepted | rejected | withdrawn | desk rejected), decision,
+        ratings (the reviewers' scores that are public, numbers), t (submitted, unix time)}
+        """
+        got = self.api(self.API[0], '/notes', {'forum': note['id']})  # the submission and every reply to it
+        replies = [n for n in (got or {}).get('notes') or [] if n.get('id') != note['id']]
+        ratings, decision = [], ''
+        for r in replies:
+            inv = ' '.join(r.get('invitations') or [r.get('invitation') or ''])
+            c = r.get('content') or {}
+            if inv.endswith('Official_Review') or '/-/Official_Review' in inv:
+                m = re.match(r'\s*(\d+(?:\.\d+)?)', str(self._value(c, 'rating', False) or ''))
+                if m:
+                    ratings.append(float(m.group(1)) if '.' in m.group(1) else int(m.group(1)))
+            elif inv.endswith('/-/Decision') or '/-/Decision' in inv:
+                decision = str(self._value(c, 'decision', False) or '')
+        c = note.get('content') or {}
+        venue = ' '.join(str(self._value(c, 'venue', False) or '').split())
+        venueid = str(self._value(c, 'venueid', False) or '')
+        return {
+            'id': note['id'],
+            'url': self.abs_url('openreview:' + note['id']),
+            'venue': self.short_name(venueid) or venue,
+            'venue_full': venue,
+            'status': review_status(venue, venueid, decision),
+            'decision': decision,
+            'ratings': ratings,
+            't': int((note.get('cdate') or note.get('tcdate') or 0) // 1000),
+        }
+
+    @staticmethod
+    def short_name(venueid):
+        """'ICLR.cc/2027/Conference/Submission' -> 'ICLR 2027', 'TMLR/Submitted' -> 'TMLR'"""
+        parts = [p for p in venueid.split('/') if p]
+        if not parts:
+            return ''
+        org = parts[0].split('.')[0]
+        year = next((p for p in parts[1:] if re.fullmatch(r'(19|20)\d\d', p)), '')
+        return (org + ' ' + year).strip()
+
     @staticmethod
     def _value(content, key, v1):
         v = content.get(key)
         return v if v1 or not isinstance(v, dict) else v.get('value')
 
-    def paper(self, note, v1=False):
+    def paper(self, note, v1=False, remember=True):
         """the paper dict of an API note (shaped like arXiv's, see db._paper_to_row), or None if it isn't a paper"""
         c = note.get('content') or {}
         val = lambda k: self._value(c, k, v1)  # noqa: E731
@@ -612,7 +669,8 @@ class OpenReview(Source):
         code = ('by' + lic.group(1).lower() + '/' + lic.group(2)) if lic else ''
         if re.search(r'\bCC0\b', note.get('license') or ''):
             code = 'zero/1.0'
-        self._remember_license(pid, code)
+        if remember:
+            self._remember_license(pid, code)
         return {
             '_id': pid,
             '_idv': f'{pid}v1',
@@ -647,6 +705,24 @@ class OpenReview(Source):
                 return rdb.license_of(pid) or ''
         except Exception:
             return ''
+
+
+def review_status(venue, venueid, decision=''):
+    """where an OpenReview submission stands: review | accepted | rejected | withdrawn | desk rejected.
+    ICLR's under review: 'ICLR 2027 Conference Submission' (venueid .../Submission), rejected: 'Submitted to
+    ICLR 2025' (.../Rejected_Submission), TMLR's: 'Under review for TMLR' (TMLR/Submitted), 'TMLR/Rejected'"""
+    text = (venue + ' ' + venueid).lower()
+    if 'withdrawn' in text:
+        return 'withdrawn'
+    if 'desk' in text:
+        return 'desk rejected'
+    if 'reject' in text or decision.lower().startswith('reject'):
+        return 'rejected'
+    if decision.lower().startswith('accept'):
+        return 'accepted'
+    if re.search(r'submission|submitted|under review|/submitted', text) or not venue:
+        return 'review'
+    return 'accepted'
 
 
 ARXIV, ACL, PMLR, JMLR, CVF, NEURIPS, ISCA = ArXiv(), Acl(), Pmlr(), Jmlr(), Cvf(), NeurIps(), Isca()

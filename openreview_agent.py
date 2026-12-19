@@ -19,6 +19,7 @@ PAUSE seconds; a 429 waits as long as its Retry-After says.
 
 import json
 import os
+import re
 import sqlite3
 import sys
 import time
@@ -195,6 +196,7 @@ def main(args):
             try:
                 active = get(API[0] + '/groups', {'id': 'active_venues'})['groups'][0]['members']
                 past = get(API[0] + '/groups', {'id': 'venues'})['groups'][0]['members']
+                past.sort(key=lambda v: max(re.findall(r'(?:19|20)\d\d', v) or ['0']), reverse=True)  # newest first
                 for vid in dict.fromkeys(active + past):  # the running ones first
                     if due(con, vid, set(active)):
                         try:

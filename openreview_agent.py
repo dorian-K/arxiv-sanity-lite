@@ -7,7 +7,8 @@ through openreview.sqlite there and never parses papers; aslite/sources.py and o
 - wanted: forum ids others asked for (a link added on the site, a PDF): fetched into notes and pdfs/
 - with OPENREVIEW_SYNC=1, every venue's public submissions with their reviews, the bulk way OpenReview's
   docs ask for (pages, one request at a time): a venue under review daily, a decided one monthly, one
-  whose submissions are hidden weekly, a past one (no longer active) once: the first round takes a day or more
+  whose submissions are hidden weekly, a past one (no longer active) yearly (ICML and NeurIPS make the reviews
+  of accepted papers public some time after their decisions): the first round takes a day or more
 
 Only what everyone may read is kept: the account can read confidential submissions and reviews (ones the
 admin reviews, their own). Reviews are trimmed to their short fields (ratings, decision). One request per
@@ -28,7 +29,7 @@ import urllib.request
 API = ('https://api2.openreview.net', 'https://api.openreview.net')  # API 2 (2023 on), API 1 (older venues)
 DIR = os.environ.get('OPENREVIEW_DIR', 'data/openreview')
 PAUSE, PAGE, ROUND = 5, 1000, 3600
-DUE = {'open': 86400, 'done': 30 * 86400, 'hidden': 7 * 86400}
+DUE = {'open': 86400, 'done': 30 * 86400, 'hidden': 7 * 86400, 'past': 365 * 86400}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS wanted (id TEXT PRIMARY KEY, pdf INTEGER NOT NULL, t REAL NOT NULL);
 -- public notes as OpenReview gives them (reviews trimmed); json NULL: none, or not public
@@ -172,7 +173,8 @@ def due(con, vid, active):
     if row is None:
         return True
     t, n, still_open = row
-    return vid in active and time.time() - t >= DUE['open' if still_open else 'done' if n else 'hidden']
+    kind = 'past' if vid not in active else 'open' if still_open else 'done' if n else 'hidden'
+    return time.time() - t >= DUE[kind]
 
 
 def main(args):

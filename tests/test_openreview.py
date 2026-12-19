@@ -119,3 +119,18 @@ def test_agent_and_ingest(corpus, monkeypatch):
     assert (sb['status'], sb['decision'], sb['ratings']) == ('accepted', 'Accept (oral)', [8])
     assert c['_id'] not in got
     assert '0 submissions read' in run_script('openreview_ingest.py')[1]  # only new ones each time
+
+    # on arXiv only after its submission was read: found when it comes
+    late = dict(
+        a, _id='2601.99999', _idv='2601.99999v1', title='A paper that is nowhere here at all', _time=a['_time'] + 1
+    )
+    with db.get_papers_db() as w:
+        w.upsert([late])
+    assert '0 submissions read' in run_script('openreview_ingest.py')[1]  # (last week's papers are looked at again)
+    with db.get_refs_db() as rdb:
+        (s3,) = rdb.reviews_of(['2601.99999'])['2601.99999']['matches']
+        assert (s3['id'], s3['status']) == ('Sub0000003', 'review')
+        # a paper added from OpenReview and later found on arXiv: its reviews go along
+        rdb.move_paper('2601.99999', b['_id'])
+        got = rdb.reviews_of(['2601.99999', b['_id']])
+    assert '2601.99999' not in got and {s['id'] for s in got[b['_id']]['matches']} == {'Sub0000002', 'Sub0000003'}

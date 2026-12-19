@@ -1536,18 +1536,18 @@ def openreview_note(fid):
         con.close()
 
 
-def openreview_ingested(t=None):
-    """when openreview_ingest.py last ran (0: never); with t, sets it"""
-    path = os.path.join(DATA_DIR, 'openreview_ingested')
-    if t is not None:
+def openreview_marks(marks=None):
+    """how far openreview_ingest.py got ({'notes': fetch time, 'papers': paper time}); with marks, sets them"""
+    path = os.path.join(DATA_DIR, 'openreview_ingested.json')
+    if marks is not None:
         with open(path, 'w') as f:
-            f.write(str(t))
-        return t
+            json.dump(marks, f)
+        return marks
     try:
         with open(path) as f:
-            return float(f.read() or 0)
+            return dict({'notes': 0.0, 'papers': 0.0}, **json.load(f))
     except (OSError, ValueError):
-        return 0.0
+        return {'notes': 0.0, 'papers': 0.0}
 
 
 def openreview_pdf(fid):
@@ -2146,6 +2146,12 @@ CREATE TABLE IF NOT EXISTS reviews (
     t REAL NOT NULL,          -- when
     data TEXT NOT NULL        -- JSON list of its submissions there, newest first (sources.OpenReview.review)
 );
+-- the title of every OpenReview submission read (openreview_ingest.py), for papers that come here later
+CREATE TABLE IF NOT EXISTS review_titles (
+    h INTEGER NOT NULL,       -- refs.title_hash of its title
+    id TEXT NOT NULL,         -- its forum id
+    PRIMARY KEY (h, id)
+);
 """
 
 
@@ -2308,6 +2314,15 @@ class RefsDB:
                     'INSERT OR REPLACE INTO reviews (pid, t, data) VALUES (?, ?, ?)', (pid, now, json.dumps(merged))
                 )
 
+    def put_review_titles(self, pairs):
+        """(title hash, forum id) of OpenReview submissions"""
+        with self.con:
+            self.con.executemany('INSERT OR IGNORE INTO review_titles (h, id) VALUES (?, ?)', pairs)
+
+    def review_ids(self, h):
+        """the forum ids of the OpenReview submissions with this title hash"""
+        return [r[0] for r in self.con.execute('SELECT id FROM review_titles WHERE h = ?', (h,))]
+
     def reviews_of(self, pids):
         """{pid: {'t': when checked, 'matches': [...]}} of the papers that were checked on OpenReview"""
         out = {}
@@ -2360,6 +2375,11 @@ class RefsDB:
             self.con.execute('UPDATE refs SET cited = ? WHERE cited = ?', (new, old))
             for table, col in (('refs', 'citing'), ('fetched', 'pid'), ('requested', 'pid'), ('summaries', 'pid')):
                 self.con.execute(f'DELETE FROM {table} WHERE {col} = ?', (old,))
+        old_reviews = self.reviews_of([old]).get(old)
+        if old_reviews:  # where it stands on OpenReview: the twin's now
+            self.put_reviews({new: old_reviews['matches']})
+            with self.con:
+                self.con.execute('DELETE FROM reviews WHERE pid = ?', (old,))
 
     def set_cited(self, rows):
         """(cited, citing, pos) for references matched later"""

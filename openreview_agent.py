@@ -27,7 +27,7 @@ import urllib.request
 
 API = ('https://api2.openreview.net', 'https://api.openreview.net')  # API 2 (2023 on), API 1 (older venues)
 DIR = os.environ.get('OPENREVIEW_DIR', 'data/openreview')
-PAUSE, PAGE, ROUND = 5, 200, 3600
+PAUSE, PAGE, ROUND = 5, 1000, 3600
 DUE = {'open': 86400, 'done': 30 * 86400, 'hidden': 7 * 86400}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS wanted (id TEXT PRIMARY KEY, pdf INTEGER NOT NULL, t REAL NOT NULL);

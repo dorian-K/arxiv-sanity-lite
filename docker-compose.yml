@@ -8,6 +8,7 @@
 # arxiv_resanity_web      gunicorn on 127.0.0.1:${PORT}, for the proxy to forward to
 # arxiv_resanity_updater  fetches new papers and recomputes features once a day, sends the weekly digest
 # arxiv_resanity_mail     (profile "mail", COMPOSE_PROFILES=mail) outgoing-only postfix + dkim for the digest
+# arxiv_resanity_openreview (profile "openreview") the only one with the OpenReview login (openreview.env)
 # Both share the data directory, a bind mount so the corpus can be prepared on the host
 # (import_snapshot.py, gpu_embed.sh) and backed up like any other files.
 
@@ -33,13 +34,9 @@ x-common: &common
     # arXiv's HTML pages and PDFs, one request per ENRICH_PAUSE seconds (enrich_daemon.py in the
     # updater). off by default; the web service only needs to know, for the graph's "analyze"
     ENRICH_ENABLED: ${ENRICH_ENABLED:-0}
-    # papers added by OpenReview link: its API needs an account (anonymous requests get a bot check).
-    # unset, such links say the server can't fetch them
-    OPENREVIEW_USERNAME: ${OPENREVIEW_USERNAME:-}
-    OPENREVIEW_PASSWORD: ${OPENREVIEW_PASSWORD:-}
-    # where papers stand on OpenReview, with the reviewers' ratings, for every venue with public
-    # submissions (openreview_sync.py in the updater, needs the account above). off by default
-    OPENREVIEW_SYNC: ${OPENREVIEW_SYNC:-0}
+    # OpenReview's API needs an account: only arxiv_resanity_openreview has its login, the others
+    # ask that container for papers and PDFs (not running: OpenReview links say they can't be fetched)
+    OPENREVIEW_PROXY: ${OPENREVIEW_PROXY:-http://arxiv_resanity_openreview:8100}
 
 services:
   arxiv_resanity_web:
@@ -128,6 +125,28 @@ services:
       SMTP_TLS: ${SMTP_TLS:-none}
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+
+  # (profile "openreview", COMPOSE_PROFILES=openreview) the only container with the OpenReview login,
+  # from openreview.env (never .env, never the image): the web service and the updater ask it for papers
+  # and PDFs over the network, so a breach of theirs can't reach the account; it hands out only what is
+  # public. with OPENREVIEW_SYNC=1 it also reads every venue with public submissions daily (statuses and
+  # reviewers' ratings for the cards). no port on the host
+  arxiv_resanity_openreview:
+    <<: *common
+    profiles: [openreview]
+    image: arxiv_resanity_web  # the web service's image: nothing more is needed
+    container_name: arxiv_resanity_openreview
+    command: ["python", "openreview_service.py"]
+    env_file:
+      - path: ./openreview.env
+        required: false
+    environment:
+      TZ: ${TZ:-UTC}
+      OPENREVIEW_SYNC: ${OPENREVIEW_SYNC:-0}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/health', timeout=5)"]
+      interval: 60s
+      timeout: 10s
 
   arxiv_resanity_mail:
     profiles: [mail]

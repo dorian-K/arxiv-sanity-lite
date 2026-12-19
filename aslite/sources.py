@@ -19,6 +19,7 @@ one parser (CitationPage) reads them all; a new site of that kind is a small sub
 """
 
 import calendar
+import contextlib
 import html as htmllib
 import json
 import os
@@ -502,7 +503,10 @@ class OpenReview(Source):
     OpenReview (openreview:<forum id>, e.g. openreview:nZeVKeeFYf9): ICLR, NeurIPS's and ICML's reviewing,
     TMLR, many workshops. Its site and API answer anonymous requests with a bot check only, and its docs
     say the API needs an account: so the server logs in with one (OPENREVIEW_USERNAME/OPENREVIEW_PASSWORD
-    in the environment), and without it says so instead of fetching. API 2 (2023 on), then API 1 (the
+    in the environment), and without it says so instead of fetching. In docker only the openreview container
+    (openreview_service.py) has the login: the others ask it (OPENREVIEW_PROXY), so a breach of the web
+    service can't reach the admin's account (user request); there, this class sends no token and keeps no
+    pace of its own (the service does). API 2 (2023 on), then API 1 (the
     older venues). Papers keep their per-paper license (OpenReview's own default is none, the authors'),
     rejected and withdrawn ones are kept as what they are (the venue in the comment, not as published)
     """
@@ -525,14 +529,45 @@ class OpenReview(Source):
         return f'https://openreview.net/pdf?id={pid[len("openreview:") :]}'
 
     def download_url(self, pid):
-        return f'{self.API[0]}/pdf?id={pid[len("openreview:") :]}'
+        fid = pid[len("openreview:") :]
+        return f'{self.proxy()}/pdf?id={fid}' if self.proxy() else f'{self.API[0]}/pdf?id={fid}'
+
+    @staticmethod
+    def has_login():
+        return bool(os.environ.get('OPENREVIEW_USERNAME') and os.environ.get('OPENREVIEW_PASSWORD'))
+
+    @classmethod
+    def proxy(cls):
+        """the openreview container's address, when this process doesn't hold the login itself ('' otherwise)"""
+        return '' if cls.has_login() else os.environ.get('OPENREVIEW_PROXY', '').rstrip('/')
+
+    _up = (0.0, False)  # (when asked, whether the service answered)
+    UP_TTL = 60
+
+    def proxy_up(self):
+        """whether the openreview container answers (asked at most once a minute per process)"""
+        t, up = OpenReview._up
+        if time.time() - t < self.UP_TTL:
+            return up
+        try:
+            with urllib.request.urlopen(self.proxy() + '/health', timeout=3) as r:
+                up = r.status == 200
+        except Exception:
+            up = False
+        OpenReview._up = (time.time(), up)
+        return up
 
     def unavailable(self):
-        if os.environ.get('OPENREVIEW_USERNAME') and os.environ.get('OPENREVIEW_PASSWORD'):
+        if self.has_login() or (self.proxy() and self.proxy_up()):
             return ''
         return (
             "this server can't fetch OpenReview papers (it needs an OpenReview account, which its admin hasn't set up)"
         )
+
+    def slot(self):
+        if self.proxy():  # the service keeps the pace: taking the slot here too would deadlock it
+            return contextlib.nullcontext()
+        return super().slot()
 
     _token = None
 
@@ -550,7 +585,7 @@ class OpenReview(Source):
         return self._token
 
     def headers(self, url):
-        if self.unavailable() or not url.startswith(self.API):
+        if not self.has_login() or not url.startswith(self.API):
             return {}
         return {'Authorization': 'Bearer ' + self.token()}
 
@@ -573,6 +608,8 @@ class OpenReview(Source):
     def fetch(self, pids):
         if self.unavailable():
             raise RuntimeError(self.unavailable())
+        if self.proxy():
+            return self._fetch_proxied(pids)
         out = {}
         for pid in pids:
             fid = pid[len('openreview:') :]
@@ -597,6 +634,8 @@ class OpenReview(Source):
         """
         ratings, decision = [], ''
         for r in replies:
+            if not public(r):  # a review only the admin's account may read
+                continue
             inv = ' '.join(r.get('invitations') or [r.get('invitation') or ''])
             c = r.get('content') or {}
             if re.search(r'/-/Official_Review\b', inv):
@@ -673,6 +712,19 @@ class OpenReview(Source):
         year = next((p for p in parts[1:] if re.fullmatch(r'(19|20)\d\d', p)), '')
         return (org + ' ' + year).strip()
 
+    def _fetch_proxied(self, pids):
+        """fetch through the openreview container (openreview_service.py /paper), one paper per request"""
+        out = {}
+        for pid in pids:
+            url = self.proxy() + '/paper?' + urllib.parse.urlencode({'id': pid[len('openreview:') :]})
+            try:
+                with urllib.request.urlopen(url, timeout=120) as r:
+                    out[pid] = json.load(r)['paper']
+            except urllib.error.HTTPError as e:
+                if e.code != 404:
+                    raise
+        return out
+
     @staticmethod
     def _value(content, key, v1):
         v = content.get(key)
@@ -684,6 +736,8 @@ class OpenReview(Source):
         val = lambda k: self._value(c, k, v1)  # noqa: E731
         title = ' '.join((val('title') or '').split())
         if not title or note.get('id') != note.get('forum', note.get('id')):  # a review or comment, not a submission
+            return None
+        if not public(note):  # visible to the admin's account only: never here
             return None
         ms = note.get('pdate') or note.get('odate') or note.get('cdate') or note.get('tcdate') or 0
         when = datetime.fromtimestamp(ms / 1000, tz=timezone.utc)
@@ -737,6 +791,14 @@ class OpenReview(Source):
 # where a venue's reviews keep their score: ICLR's 'rating', others 'recommendation' and the like
 RATING_KEYS = ('rating', 'recommendation', 'overall_rating', 'overall_assessment', 'overall_recommendation', 'score')
 MAX_WAIT = 3600  # s: the longest a Retry-After of OpenReview's is taken for (db.host_backoff)
+
+
+def public(note):
+    """whether an OpenReview note is readable by everyone. the API shows the account everything it may read,
+    and the admin's account may read confidential things (a submission they review, their own under review):
+    only public ones may be stored or shown here"""
+    readers = note.get('readers')
+    return isinstance(readers, list) and 'everyone' in readers
 
 
 def retry_after(headers, default, cap):
@@ -829,5 +891,7 @@ def year(pid):
 
 def source_of_url(url):
     """the Source whose site a url is on, else None"""
+    if OPENREVIEW.proxy() and (url or '').startswith(OPENREVIEW.proxy() + '/'):
+        return OPENREVIEW  # its PDFs, through the openreview container
     host = re.sub(r'^https?://(?:www\.)?([^/:]+).*$', r'\1', url or '')
     return next((s for s in SOURCES if host == s.host or host.endswith('.' + s.host)), None)

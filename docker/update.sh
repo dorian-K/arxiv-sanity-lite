@@ -33,13 +33,6 @@ if [ "${ENRICH_ENABLED:-0}" = 1 ]; then
     (while true; do python enrich_daemon.py || echo "enrich_daemon.py exited, restarting in 5 min"; sleep 300; done) &
 fi
 
-# where papers stand on OpenReview (under review, decided, the reviewers' ratings), from every venue
-# whose submissions are public there, a few requests an hour at most. off unless OPENREVIEW_SYNC=1;
-# needs OPENREVIEW_USERNAME/OPENREVIEW_PASSWORD. it reads the venues that are due once an hour
-if [ "${OPENREVIEW_SYNC:-0}" = 1 ]; then
-    (while true; do python openreview_sync.py || echo "openreview_sync.py exited, restarting in 5 min"; sleep 300; done) &
-fi
-
 # the weekly digest emails, when DIGEST_ENABLED=1: send_emails.py --if-due sends at the
 # DIGEST_SCHEDULE slot (default sunday 08:00 Europe/Berlin) and otherwise exits right away.
 # its first run only starts the clock, so turning the digest on never mails everyone on the

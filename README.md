@@ -42,17 +42,19 @@ docker network create --ipv6=false arxiv-resanity
 docker compose up -d --build
 ```
 
-The stack runs three containers:
+The stack runs up to four containers:
 - **web:** gunicorn on `127.0.0.1:8000`, behind your https proxy.
 - **updater:** fetches papers and recomputes features daily, embeds in the background, and backs up `users.sqlite`.
 - **mail:** optional outgoing Postfix with DKIM (`COMPOSE_PROFILES=mail`), or any SMTP server.
+- **openreview:** optional (`COMPOSE_PROFILES=openreview`), the only container with your OpenReview login (`openreview.env`); the others ask it for public papers, PDFs and reviews.
 
 Five years of papers (~460k) need 2–3 GB of RAM.
 
 Everything that reaches outside is off until you turn it on:
 - the digest (`DIGEST_ENABLED`);
 - references, thumbnails and PDFs (`ENRICH_ENABLED`; arxiv.org at most one request per 15 s, as its robots.txt asks);
-- AI summaries (`SUMMARIES_ENABLED` with an `OPENROUTER_API_KEY`).
+- AI summaries (`SUMMARIES_ENABLED` with an `OPENROUTER_API_KEY`);
+- OpenReview statuses and ratings (`OPENREVIEW_SYNC`, in the openreview container).
 
 EU law (GDPR, ePrivacy, German imprint duty) is handled in code: double opt-in, data export and deletion, no IPs in logs, a CSP that blocks third parties, and `/privacy` and `/imprint` filled in from `OPERATOR_*`.
 
@@ -62,7 +64,7 @@ EU law (GDPR, ePrivacy, German imprint duty) is handled in code: double opt-in, 
 - **AI summaries:** MiMo V2.6 Flash through OpenRouter, about $0.001 a paper, picked from 16 models on 11 papers checked by hand. The answer is structured output with a strict JSON schema, and gets checked and asked for again if a field is empty or too long ([aslite/summary.py](aslite/summary.py)).
 - **Agents:** an MCP server at `/mcp` with 16 tools, the same as JSON at `/api` (see `/llms.txt`). `rank_like` ranks every paper against a few examples. claude.ai connects with OAuth; other agents use a token from `/agents`.
 - **Citation graph:** references come from arXiv's HTML version or the PDF, matched by id and title. Force layout on a canvas, citations painted in a web worker.
-- **OpenReview:** a daily job reads every venue with public submissions through OpenReview's API, in pages with their reviews, and matches them to papers by title ([openreview_sync.py](openreview_sync.py)).
+- **OpenReview:** a daily job reads every venue with public submissions through OpenReview's API, in pages with their reviews, and matches them to papers by title ([openreview_sync.py](openreview_sync.py)). Only one container holds the OpenReview login; the others ask it.
 - **Offline:** a service worker and Cache Storage. Read papers' PDFs are shrunk to ~200 kB in the browser.
 - **Stack:** Flask and SQLite; the frontend is Preact and htm as plain ES modules, no build step.
 

@@ -1,9 +1,9 @@
 """
 Where papers stand on OpenReview, for every venue whose submissions are public there: under review,
 accepted, rejected or withdrawn, with the reviewers' public ratings, shown on the paper cards
-(serve.py review_info). Off unless OPENREVIEW_SYNC=1 (docker/update.sh), needs the server's account
-(OPENREVIEW_USERNAME/OPENREVIEW_PASSWORD: the admin's own, since OpenReview's terms allow one account
-per person). Reviews and ratings are CC BY 4.0 under those terms: cards credit OpenReview and link the forum.
+(serve.py review_info). Off unless OPENREVIEW_SYNC=1; in docker it runs inside the openreview container
+(openreview_service.py), the only one with the login (OPENREVIEW_USERNAME/OPENREVIEW_PASSWORD: the
+admin's own, since OpenReview's terms allow one account per person). Reviews and ratings are CC BY 4.0 under those terms: cards credit OpenReview and link the forum.
 
 Done the way OpenReview's docs ask for bulk data (docs.openreview.net, "best practices for API
 scripts" and "how to get all notes for submissions, reviews, ..."): a venue's submissions in pages,
@@ -22,9 +22,8 @@ refs.arxiv_twin does: a title under refs.SHORT_TITLE words only with an author i
 anonymous submissions don't show, so those stay unmatched. Papers not here yet are kept too (by
 their arXiv id), and show once they come.
 
-    OPENREVIEW_SYNC=1 docker compose up -d                  # in docker: started by docker/update.sh
-    uv run python openreview_sync.py --once                 # the venues that are due, then exit
-    uv run python openreview_sync.py --venue ICLR.cc/2027/Conference --dry-run   # try one, store nothing
+    docker compose exec arxiv_resanity_openreview python openreview_sync.py --venue ICLR.cc/2026/Conference --dry-run
+    uv run python openreview_sync.py --once                 # locally: the venues that are due, then exit
 """
 
 import argparse
@@ -99,8 +98,8 @@ def sync_venue(pdb, rdb, venue_id, dry_run=False):
     while True:
         notes = call(o.submissions, info, offset, PAGE)
         for note in notes:
-            if note.get('id') != note.get('forum', note.get('id')):
-                continue
+            if note.get('id') != note.get('forum', note.get('id')) or not sources.public(note):
+                continue  # a reply, or a submission only the admin's account may read
             n += 1
             sub = o.review_of(note, (note.get('details') or {}).get('replies') or [], info)
             still_open += sub['status'] == 'review'
@@ -144,6 +143,18 @@ def run(venues=None, every=False, dry_run=False):
     return done
 
 
+def loop(venues=None, every=False, once=False, dry_run=False):
+    """rounds of run() every ROUND seconds (once: one); OpenReview down only skips a round"""
+    while True:
+        try:
+            run(venues, every, dry_run)
+        except Exception as e:
+            print(f"openreview_sync: {e}", flush=True)
+        if once or venues or dry_run:
+            return
+        time.sleep(ROUND)
+
+
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     ap.add_argument('--venue', action='append', help='only this venue id (repeatable); read even if not due')
@@ -151,13 +162,8 @@ if __name__ == '__main__':
     ap.add_argument('--once', action='store_true', help='one round, then exit (default: a round every hour)')
     ap.add_argument('--dry-run', action='store_true', help='read and match, store nothing')
     args = ap.parse_args()
-    if o.unavailable():
-        raise SystemExit(o.unavailable())
-    while True:
-        try:
-            run(args.venue, args.all, args.dry_run)
-        except Exception as e:  # OpenReview down: the next round tries again
-            print(f"openreview_sync: {e}", flush=True)
-        if args.once or args.venue or args.dry_run:
-            break
-        time.sleep(ROUND)
+    if not o.has_login():  # never through the proxy: the bulk work belongs where the login is
+        raise SystemExit(
+            "openreview_sync.py needs OPENREVIEW_USERNAME/OPENREVIEW_PASSWORD (in docker: run it in the openreview container)"
+        )
+    loop(args.venue, args.all, args.once, args.dry_run)

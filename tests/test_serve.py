@@ -1232,6 +1232,7 @@ def test_papers_from_openreview(client, corpus, monkeypatch):
     v2 = {
         'id': 'nZeVKeeFYf9',
         'forum': 'nZeVKeeFYf9',
+        'readers': ['everyone'],
         'pdate': 1643673600000,  # Feb 1 2022
         'license': 'CC BY 4.0',
         'content': {
@@ -1245,6 +1246,7 @@ def test_papers_from_openreview(client, corpus, monkeypatch):
     v1 = {
         'id': 'OldPaper01',
         'forum': 'OldPaper01',
+        'readers': ['everyone'],
         'cdate': 1525132800000,
         'content': {'title': 'Old one', 'authors': ['A B']},
     }
@@ -1341,7 +1343,7 @@ def test_openreview_sync(corpus, monkeypatch):
     from aslite import db, sources
 
     pdb = db.PapersDB()
-    a, b = pdb.get_many(['2601.00003', '2601.00004']).values()
+    a, b, c = (pdb.get_many([p])[p] for p in ('2601.00003', '2601.00004', '2601.00005'))
     monkeypatch.setenv('OPENREVIEW_USERNAME', 'bot@example.org')
     monkeypatch.setenv('OPENREVIEW_PASSWORD', 'pw')
     monkeypatch.setattr(sources.OpenReview, '_token', 'tok')
@@ -1351,31 +1353,40 @@ def test_openreview_sync(corpus, monkeypatch):
         'rejected_venue_id': {'value': 'ICLR.cc/2027/Conference/Rejected_Submission'},
     }
 
-    def sub(i, title, venueid, replies):
+    def sub(i, title, venueid, replies, readers=('everyone',)):
         return {
             'id': f'Sub{i:07d}',
             'forum': f'Sub{i:07d}',
+            'readers': list(readers),
             'cdate': 1790000000000 + i,
             'content': {'title': {'value': title}, 'venueid': {'value': venueid}},
             'details': {'replies': replies},
         }
 
-    rev = lambda r: {
+    rev = lambda r, readers=('everyone',): {
+        'readers': list(readers),
         'invitations': ['ICLR.cc/2027/Conference/Submission1/-/Official_Review'],
         'content': {'recommendation': {'value': r}},
     }  # noqa: E731
     notes = [
-        sub(1, a['title'], 'ICLR.cc/2027/Conference/Submission', [rev(6), rev(3)]),
+        # a review only the area chairs (and so maybe the admin's account) may read: not counted
+        sub(1, a['title'], 'ICLR.cc/2027/Conference/Submission', [rev(6), rev(3), rev(1, ['ICLR/Area_Chairs'])]),
         sub(
             2,
             b['title'],
             'ICLR.cc/2027/Conference',
             [
                 rev('8: strong accept'),
-                {'invitations': ['x/-/Decision'], 'content': {'decision': {'value': 'Accept (oral)'}}},
+                {
+                    'readers': ['everyone'],
+                    'invitations': ['x/-/Decision'],
+                    'content': {'decision': {'value': 'Accept (oral)'}},
+                },
             ],
         ),
         sub(3, 'A paper that is nowhere here at all', 'ICLR.cc/2027/Conference/Submission', []),
+        # a confidential submission the admin's account may read (they review it): never stored
+        sub(4, c['title'], 'ICLR.cc/2027/Conference/Submission', [rev(9)], readers=['ICLR/Reviewers']),
     ]
     calls = []
 
@@ -1405,7 +1416,8 @@ def test_openreview_sync(corpus, monkeypatch):
     assert code == 0, out
     assert '3 public submissions, 2 under review, 2 of our papers' in out
     with db.get_refs_db() as rdb:
-        got = rdb.reviews_of([a['_id'], b['_id']])
+        got = rdb.reviews_of([a['_id'], b['_id'], c['_id']])
+        assert c['_id'] not in got
         (new_a, old_a), (sb,) = got[a['_id']]['matches'], got[b['_id']]['matches']
         assert (new_a['venue'], new_a['status'], new_a['ratings'], old_a['id']) == (
             'ICLR 2027',
@@ -1429,3 +1441,90 @@ def test_openreview_sync(corpus, monkeypatch):
     monkeypatch.setattr('time.sleep', lambda s: slept.append(s))
     code, out = run_script('openreview_sync.py', '--venue', 'ICLR.cc/2027/Conference')
     assert 115 < db.host_backoff_left('openreview') <= 120 and max(slept) > 100
+
+
+def test_openreview_service(corpus, monkeypatch):
+    """the login stays in the openreview container: the others ask it, and it only hands out public things"""
+    import io
+    import json
+    import threading
+    import urllib.error
+    import urllib.request
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    import openreview_service as svc
+
+    from aslite import sources
+
+    o = sources.OPENREVIEW
+    # the service's side: logged in, public papers and PDFs only
+    monkeypatch.setenv('OPENREVIEW_USERNAME', 'bot@example.org')
+    monkeypatch.setenv('OPENREVIEW_PASSWORD', 'pw')
+    monkeypatch.setattr(sources.OpenReview, '_token', 'tok')
+    note = {
+        'id': 'Pub0000001',
+        'forum': 'Pub0000001',
+        'readers': ['everyone'],
+        'cdate': 1790000000000,
+        'content': {'title': {'value': 'A public paper'}, 'authors': {'value': ['A B']}},
+    }
+    secret = dict(note, id='Sec0000001', forum='Sec0000001', readers=['ICLR/Reviewers'])
+    real_urlopen = urllib.request.urlopen
+
+    def upstream(req, timeout=None):
+        url = req.full_url if hasattr(req, 'full_url') else req
+        if url.startswith('http://127.0.0.1'):
+            return real_urlopen(req, timeout=timeout)
+        assert req.get_header('Authorization') == 'Bearer tok'
+        if url.startswith('https://api.openreview.net'):  # API 1: nothing there
+            return io.BytesIO(b'{"notes": []}')
+        if '/notes?' in url:
+            n = note if 'Pub0000001' in url else secret
+            return io.BytesIO(json.dumps({'notes': [n]}).encode())
+        if '/pdf?' in url:
+            return io.BytesIO(b'%PDF-1.4 ...')
+        raise AssertionError(url)
+
+    monkeypatch.setattr(urllib.request, 'urlopen', upstream)
+    assert svc.paper('Pub0000001')[1]['paper']['title'] == 'A public paper'
+    assert svc.paper('Sec0000001')[0] == 404  # the admin may read it, the site may not have it
+    assert svc.pdf('Pub0000001')[:2] == (200, b'%PDF-1.4 ...')
+    assert svc.pdf('Sec0000001')[0] == 404
+
+    # the others' side: no login, OPENREVIEW_PROXY; no token sent, no slot of their own
+    monkeypatch.delenv('OPENREVIEW_USERNAME')
+    monkeypatch.delenv('OPENREVIEW_PASSWORD')
+    seen = []
+
+    class Fake(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append((self.path, self.headers.get('Authorization')))
+            status, body = (200, b'{"ok": true}') if self.path == '/health' else (404, b'{}')
+            if self.path.startswith('/paper?id=Pub0000001'):
+                status, body = 200, json.dumps({'paper': {'_id': 'openreview:Pub0000001', 'title': 'x'}}).encode()
+            self.send_response(status)
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Fake)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.delenv('OPENREVIEW_PROXY', raising=False)
+        monkeypatch.setattr(sources.OpenReview, '_up', (0.0, False))
+        assert o.unavailable()  # neither login nor service
+        base = f'http://127.0.0.1:{server.server_port}'
+        monkeypatch.setenv('OPENREVIEW_PROXY', base)
+        assert o.unavailable() == ''
+        got = o.fetch(['openreview:Pub0000001', 'openreview:Gone000001'])
+        assert list(got) == ['openreview:Pub0000001']
+        url = o.download_url('openreview:Pub0000001')
+        assert url == base + '/pdf?id=Pub0000001' and sources.source_of_url(url) is o
+        assert o.headers(url) == {} and all(a is None for _, a in seen)
+        with o.slot():  # a no-op: the service keeps the pace
+            pass
+    finally:
+        server.shutdown()

@@ -25,6 +25,13 @@ def test_the_app_shell(client):
     # every module in the import map carries its mtime, so browsers can keep them for good
     for url in re.findall(r'"(/static/app/[^"]+)"', page):
         assert '?v=' in url, url
+    assert '/static/app/boot.js?v=' in page
+    # pages app.js loads only when opened (lazy) must be in the import map: offline.js keepApp
+    # caches the map's files for sw.js, so they open without a network
+    with open(os.path.join(os.path.dirname(__file__), '..', 'static', 'app', 'app.js')) as f:
+        app_js = f.read()
+    for spec in re.findall(r"lazy\('(app/[^']+)'", app_js):
+        assert f'"{spec}": "/static/' in page, spec
     assert r.headers['Cache-Control'] == 'no-cache'
     # the one inline script, the import map, is allowed by its hash and nothing else inline is
     csp = r.headers['Content-Security-Policy']
@@ -1314,3 +1321,57 @@ def test_openreview_on_cards(client, corpus):
     assert sources.review_status('Under review for TMLR', 'TMLR/Submitted') == 'review'
     assert sources.review_status('ICLR 2025 Conference Withdrawn Submission', 'x') == 'withdrawn'
     assert sources.OpenReview.short_name('TMLR/Submitted') == 'TMLR'
+
+
+def test_visitors_dont_push_users_models_and_rankings_out(client, corpus, monkeypatch):
+    """a crawler's similar-paper pages fill a cache of their own; a user's model and ranking stay"""
+    import serve
+
+    monkeypatch.setattr(serve, 'MODEL_LRU', 2)
+    monkeypatch.setattr(serve, 'RANK_CACHE_SIZE', 2)
+    pids = sorted(corpus)
+    login(client)
+    client.post(f'/add/{pids[0]}/foo')
+    assert client.get('/ui/list?rank=tags&tags=foo').status_code == 200
+    user_models, user_lists = list(serve._models['user']), list(serve._rank_cache['user'])
+    assert user_models and user_lists
+    client.post('/logout')
+    for p in pids[1:6]:
+        assert client.get(f'/ui/list?rank=pid&pid={p}').status_code == 200
+    assert len(serve._models['visitor']) == 2 and len(serve._rank_cache['visitor']) == 2
+    assert list(serve._models['user']) == user_models and list(serve._rank_cache['user']) == user_lists
+
+
+def test_shell_is_built_once_and_sets_no_cookie(client, monkeypatch):
+    import serve
+
+    login(client)
+    r = client.get('/digest')
+    assert 'Set-Cookie' not in r.headers and 'Cookie' not in r.headers.get('Vary', '')
+    calls = []
+    real = serve.url_for
+    monkeypatch.setattr(serve, 'url_for', lambda *a, **k: calls.append(a) or real(*a, **k))
+    assert client.get('/profile').data == r.data and calls == []  # from memory
+    serve._shell[0] = dict(serve._shell[0], key=None)  # as if a file changed
+    assert client.get('/').data == r.data and calls
+    assert client.get('/ui/me').get_json()['user'] == 'alice'  # the session itself is untouched
+
+
+def test_alike_papers_with_the_rough_pass_like_without(features):
+    """ghosts() picks candidates by the int8 index, then compares them exactly: the same papers as a full scan"""
+    import numpy as np
+
+    import serve
+    from aslite import rank as R
+
+    f = dict(features)
+    x = f['x'].toarray().astype(np.float32)
+    f['x_emb'] = x / np.linalg.norm(x, axis=1, keepdims=True)
+    f['ptoi'] = {p: i for i, p in enumerate(f['pids'])}
+    full = dict(f, x_coarse=None)
+    f['coarse_proj'], f['x_coarse'], f['coarse_scale'] = R.coarse_index(f['x_emb'])
+    with serve.app.test_request_context():
+        for i in range(0, 120, 7):
+            p = f['pids'][i]
+            skip = set(f['pids'][i + 1 : i + 6])
+            assert serve.ghosts(f, p, skip) == serve.ghosts(full, p, skip)

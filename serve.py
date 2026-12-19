@@ -58,6 +58,8 @@ from aslite.rank import (
     MODELS,
     DEFAULT_C,
     DEFAULTS,
+    warm as warm_rank,
+    _scorable,
 )
 
 # -----------------------------------------------------------------------------
@@ -83,7 +85,8 @@ app.config.update(
 # permanent, so Flask would send it anew (with a new timestamp) on every response, plus
 # Vary: Cookie: the browser's cached scripts then no longer matched the next request's cookie, and
 # every page load fetched all its modules again, one import level after the other
-COOKIELESS = ('static', 'thumb', 'service_worker', 'robots_txt', 'paper_page')
+COOKIELESS = ('static', 'thumb', 'service_worker', 'robots_txt', 'paper_page', 'shell')
+# (shell: the app's html is the same for everyone; its /ui/me right after reads and refreshes the session)
 
 
 class _Sessions(SecureCookieSessionInterface):
@@ -353,11 +356,16 @@ def _warm_caches():
     keeps this worker's features and paper times loaded, also right after the updater
     wrote new ones, so no request has to wait seconds for them (WARM_CACHES=1, docker)
     """
+    warmed = [None]  # the features version rank.warm ran on
     while True:
         try:
             get_times()
             if features_exist():
-                row_times(load_features())
+                features = load_features()
+                row_times(features)
+                if warmed[0] != features['_version']:
+                    warm_rank(features)  # what the first fit on new features would build (rank.warm)
+                    warmed[0] = features['_version']
             get_speller()
         except Exception as e:  # e.g. a database mid-replace: try again next round
             print("cache warmup failed: %s" % (e,))
@@ -433,13 +441,14 @@ def before_request():
     elif request.endpoint in AGENT_ENDPOINTS:
         g.user, g.readonly = None, False
 
+    u = None
     if g.user and not g.token:
         # a session is only as good as the account it was made for: deleting the account,
         # changing its password or a new account under the same name ends it
         u = db.get_user(g.user)
         if not u or session.get('v') != _session_version(u) or (g.readonly and not u['public']):
             session.clear()
-            g.user, g.readonly = None, False
+            g.user, g.readonly, u = None, False, None
 
     if g.user and g.readonly:
         # a read-only view of someone's tags (login without password, if they allow it):
@@ -460,8 +469,10 @@ def before_request():
         return {'error': "an access token can't change account settings: log in on the site"}, 403
     elif g.user:
         # record activity on this user so we can reserve periodic
-        # recommendations heavy compute only for active users
-        db.touch_user(g.user)
+        # recommendations heavy compute only for active users. touch_user writes once per 300 s at most:
+        # when the account row read above says it did lately, not even the attempt (a write transaction)
+        if not (u and time.time() - (u['last_active'] or 0) < 240):
+            db.touch_user(g.user)
 
     # whose tags the page shows: one's own, or on a shared link (?u=<name>) the tags of a user
     # whose profile is public. someone else's page is read-only: votes and edits
@@ -488,6 +499,8 @@ def static_version(endpoint, values):
 
 def who():
     """for /stats: whether a logged-in user ('user') or a visitor asked, '' where no login is read (COOKIELESS)"""
+    if request.endpoint == 'shell':  # no login is checked for it: the cookie says whether there is one
+        return 'user' if session.get('user') else 'visitor'
     if request.endpoint in COOKIELESS:
         return ''
     return 'user' if g.get('user') else 'visitor'
@@ -640,8 +653,22 @@ def summary_info(pid):
         return None
 
 
+def prefetch_reviews(pids):
+    """looks up review_info of many papers in one query, for the cards of a list rendered next (one per card took
+    ~a third of render_pid); an error leaves them to review_info"""
+    try:
+        found = _refs_db().reviews_of(list(pids))
+    except Exception as e:
+        print("reviews: %s" % (e,))
+        return
+    g.setdefault('_reviews', {}).update({p: found.get(p) for p in pids})
+
+
 def review_info(pid):
     """where the paper stands on OpenReview ({t, matches}, openreview_ingest.py), or None if it wasn't found there"""
+    known = g.get('_reviews')
+    if known and pid in known:
+        return known[pid]
     try:
         return _refs_db().reviews_of([pid]).get(pid)
     except Exception as e:  # refs.sqlite trouble: nothing shown, but never a broken page
@@ -840,9 +867,37 @@ def training_set(tags_db, neg_db, tags):
 # the exact training set and features version, so a model is only ever used for the state it
 # was trained on: a vote, or new features, while a fit runs just make the next lookup a miss
 MODEL_LRU = 64
-_models = OrderedDict()
+
+
+# one LRU for logged-in users (and the background refits), one for visitors: crawlers opening thousands
+# of similar-paper pages a day turned the shared one over in minutes, so users' models kept being dropped.
+# a lookup reads both (the key says what a model is, not who asked); a new model goes into the asker's
+class _LRUs(dict):
+    """{'user': LRU, 'visitor': LRU}; clear() empties both (as if this were another worker)"""
+
+    def clear(self):
+        for lru in self.values():
+            lru.clear()
+
+
+_models = _LRUs(user=OrderedDict(), visitor=OrderedDict())
 _models_inflight = {}  # key -> Event, set when the fit of that key is done (or failed)
 _models_lock = threading.Lock()
+
+
+def _model_lru():
+    """the LRU a model trained now goes into: the visitors' for a request without a login, else the users'"""
+    return _models['visitor' if has_request_context() and not g.get('user') else 'user']
+
+
+def _cached_model(key):
+    """the model of key from either LRU (marked as just used there), or None. call with _models_lock held"""
+    for lru in _models.values():
+        m = lru.get(key)
+        if m is not None:
+            lru.move_to_end(key)
+            return m
+    return None
 
 
 def _drop_orphan_models(user, tags):
@@ -891,9 +946,8 @@ def get_model(features, user, tags, pos, neg, feats='auto', model='auto', C=None
     stored = bool(key[0])
     while True:
         with _models_lock:
-            m = _models.get(key)
+            m = _cached_model(key)
             if m is not None:
-                _models.move_to_end(key)
                 return m
             done = _models_inflight.get(key)
             if done is None:
@@ -926,9 +980,10 @@ def get_model(features, user, tags, pos, neg, feats='auto', model='auto', C=None
                     print("storing a model failed: %s" % (e,))
         if m is not None:
             with _models_lock:
-                _models[key] = m
-                while len(_models) > MODEL_LRU:
-                    _models.popitem(last=False)
+                lru = _model_lru()
+                lru[key] = m
+                while len(lru) > MODEL_LRU:
+                    lru.popitem(last=False)
         return m
     finally:
         with _models_lock:
@@ -1023,7 +1078,7 @@ def _model_ready(features, tags):
     pos, neg = training_set(get_tags(), get_neg_tags(), tags)
     key = _model_key(features, g.owner or '', tags, pos, neg, 'auto', 'auto', None)
     with _models_lock:
-        if key in _models:
+        if any(key in lru for lru in _models.values()):
             return True
     try:
         return bool(key[0]) and db.has_model(*key)
@@ -1032,20 +1087,34 @@ def _model_ready(features, tags):
 
 
 _row_times = (None, None, None, None)  # (features, times, time of each row, venue mask), see row_times
+_row_times_lock = threading.Lock()
 
 
 def _rows_info(features):
+    """
+    (features, times, row times, venue mask), made again when the features or the paper times change
+    (~0.5 s on 657k papers). after a change of the times alone, while one thread makes them the others
+    keep the old ones: the rows are the same, only papers updated since have an older time there
+    """
     global _row_times
     times, venues = get_times()[0], get_times()[3]
-    if _row_times[0] is not features or _row_times[1] is not times:
-        pids = features['pids']
-        _row_times = (
-            features,
-            times,
-            np.array([times.get(p, 0) for p in pids], dtype=np.float64),
-            np.array([p in venues for p in pids], dtype=bool),
-        )
-    return _row_times
+    cached = _row_times
+    if cached[0] is features and cached[1] is times:
+        return cached
+    if not _row_times_lock.acquire(blocking=cached[0] is not features):
+        return cached
+    try:
+        if _row_times[0] is not features or _row_times[1] is not times:
+            pids = features['pids']
+            _row_times = (
+                features,
+                times,
+                np.array([times.get(p, 0) for p in pids], dtype=np.float64),
+                np.array([p in venues for p in pids], dtype=bool),
+            )
+        return _row_times
+    finally:
+        _row_times_lock.release()
 
 
 def row_times(features):
@@ -1092,7 +1161,7 @@ def _model_ranking(m, opt_time_filter, skip_have, scope=None, limit=None, publis
     if not len(rows):
         return [], [], []
     # which of rows may be shown; for all papers (sel None) without fancy indexing over the whole corpus
-    take = (lambda a: np.asarray(a)) if sel is None else (lambda a: np.asarray(a)[rows])
+    take = (lambda a: np.asarray(a)) if sel is None else (lambda a: np.asarray(a)[sel])  # a slice: a view
     scorable = usable(features, m['feats'])  # papers still waiting for an embedding: not yet
     ok = np.ones(len(rows), dtype=bool) if scorable is None else take(scorable).astype(bool, copy=True)
     if skip_have:
@@ -1100,6 +1169,9 @@ def _model_ranking(m, opt_time_filter, skip_have, scope=None, limit=None, publis
         rated = np.array([ptoi[p] for p in _rated(scope) if p in ptoi], dtype=np.int64)
         if sel is None:
             ok[rated] = False
+        elif isinstance(sel, slice):  # positions in the window, by arithmetic (np.isin sorts both)
+            inside = rated[(rated >= sel.start) & (rated < sel.stop)]
+            ok[inside - sel.start] = False
         else:
             ok &= ~np.isin(rows, rated)
     if published:
@@ -1134,11 +1206,16 @@ def _model_ranking(m, opt_time_filter, skip_have, scope=None, limit=None, publis
     return [pids[r] for r in rows[keep[order]]], best.tolist(), (pct(m, best) if 'top' in m else [])
 
 
-def saved_rank(tags: str = '', neg=False):
-    """the papers saved to these tags ('all': own_tags), newest first; neg: the ones marked not for them"""
+def _saved_set(tags, neg=False):
+    """the papers saved to these tags ('all': own_tags), as a set; neg: the ones marked not for them"""
     tags_db = get_neg_tags() if neg else get_tags()
     names = own_tags(tags_db) if tags == 'all' else set(tags.split(','))
-    pos = set().union(*(pids for t, pids in tags_db.items() if t in names))
+    return set().union(*(pids for t, pids in tags_db.items() if t in names))
+
+
+def saved_rank(tags: str = '', neg=False):
+    """the papers saved to these tags ('all': own_tags), newest first; neg: the ones marked not for them"""
+    pos = _saved_set(tags, neg)
     times = get_times()[0]
     pids = sorted(pos, key=lambda p: times.get(p, 0), reverse=True)
     tnow = time.time()
@@ -1164,8 +1241,7 @@ def cited_rank(tags: str = ''):
     names = own_tags(tags_db, neg_db) if tags == 'all' else set(tags.split(','))
     saved = set().union(*(pids for t, pids in tags_db.items() if t in names))
     down = set().union(*(pids for t, pids in neg_db.items() if t in names))
-    with db.get_refs_db() as rdb:
-        cited, known = rdb.cited_by(saved)
+    cited, known = _refs_db().cited_by(saved)  # the request's connection (the page's other lookups use it too)
     times = get_times()[0]
     here = {c: by for c, by in cited.items() if c in times and c not in saved and c not in down}
     pids = sorted(here, key=lambda c: (-len(here[c]), -times[c]))
@@ -1234,6 +1310,13 @@ def note_matches(q):
     notes = get_notes()
     if not notes or not q:
         return []
+    memo = g.setdefault('_note_matches', {})  # ui_list asks twice (the typo fix, then the search)
+    if q not in memo:
+        memo[q] = _note_matches(notes, q)
+    return memo[q]
+
+
+def _note_matches(notes, q):
     words = [w for w in re.findall(r'\w+', q.lower()) if len(w) > 1]
     if not words:
         return []
@@ -1316,25 +1399,43 @@ SLOW_RANKS = ('tags', 'pid')
 RANK_CACHE_SIZE = 200
 RANK_CACHE_TTL = 600
 RANK_CACHE_RESULTS = 40 * RET_NUM  # pages beyond the 40th are ranked again
-_rank_cache = OrderedDict()
+_rank_cache = _LRUs(user=OrderedDict(), visitor=OrderedDict())  # visitors' entries can't push out users'
 _rank_cache_lock = threading.Lock()
 
 
 def _rank_cache_get(key):
     with _rank_cache_lock:
-        hit = _rank_cache.get(key)
-        if hit is None or time.time() - hit[0] > RANK_CACHE_TTL:
-            return None
-        _rank_cache.move_to_end(key)
-        return hit[1]
+        for lru in _rank_cache.values():
+            hit = lru.get(key)
+            if hit is not None and time.time() - hit[0] <= RANK_CACHE_TTL:
+                lru.move_to_end(key)
+                return hit[1]
+        return None
 
 
 def _rank_cache_put(key, value):
     with _rank_cache_lock:
-        _rank_cache[key] = (time.time(), value)
-        _rank_cache.move_to_end(key)
-        while len(_rank_cache) > RANK_CACHE_SIZE:
-            _rank_cache.popitem(last=False)
+        lru = _rank_cache['user' if g.get('user') else 'visitor']
+        lru[key] = (time.time(), value)
+        lru.move_to_end(key)
+        while len(lru) > RANK_CACHE_SIZE:
+            lru.popitem(last=False)
+
+
+def _rank_key(query):
+    """the _rank_cache key of a query of _ranked (its arguments but limit) for the page's owner"""
+    key = (g.owner, query, features_exist() and db.features_version(), db.db_mtime(PAPERS_DB_FILE), _tags_fingerprint())
+    if query[0] == 'search':
+        key += (hash(frozenset(get_notes().items())),)  # searches go over the notes too
+    return key
+
+
+def _cache_part(res):
+    """what of a ranking the cache keeps: its first RANK_CACHE_RESULTS"""
+    res['pids'], res['scores'] = res['pids'][:RANK_CACHE_RESULTS], res['scores'][:RANK_CACHE_RESULTS]
+    for k in ('pct', 'for_tag'):
+        res[k] = res[k] and res[k][:RANK_CACHE_RESULTS]
+    return res
 
 
 def _tags_fingerprint():
@@ -1609,9 +1710,7 @@ def ui_list():
         opt_published,
     )
     cacheable = opt_rank in ('search', 'tags', 'pid') and page_number * RET_NUM <= RANK_CACHE_RESULTS
-    key = (g.owner, query, features_ok and db.features_version(), db.db_mtime(PAPERS_DB_FILE), _tags_fingerprint())
-    if opt_rank == 'search':
-        key += (hash(frozenset(get_notes().items())),)  # searches go over the notes too
+    key = _rank_key(query)
     res = _rank_cache_get(key) if cacheable else None
     if res is None:
         if opt_rank in ('tags', 'pid', 'search') and rate_limited('search' if opt_rank == 'search' else 'rank'):
@@ -1619,9 +1718,7 @@ def ui_list():
         # enough for the cache, or for this page and whether there is a next one
         res = _ranked(*query, limit=max(RANK_CACHE_RESULTS, page_number * RET_NUM + 1))
         if cacheable:
-            res['pids'], res['scores'] = res['pids'][:RANK_CACHE_RESULTS], res['scores'][:RANK_CACHE_RESULTS]
-            for k in ('pct', 'for_tag'):
-                res[k] = res[k] and res[k][:RANK_CACHE_RESULTS]
+            res = _cache_part(res)
             _rank_cache_put(key, res)
 
     # the requested page, rendered to just the information the UI needs
@@ -1631,10 +1728,12 @@ def ui_list():
     pids = res['pids'][start_index : start_index + RET_NUM]
     has_next = len(res['pids']) > start_index + RET_NUM
     found = get_papers().get_many(pids)
+    prefetch_reviews(found)
+    ais = summaries_info(list(found))  # one lookup for the page, not one per card
     for i, pid in enumerate(pids, start=start_index):
         if pid not in found:
             continue  # e.g. a paper gone from the database: skip it, keeping scores aligned
-        p = render_pid(pid, found[pid])
+        p = render_pid(pid, found[pid], ai=ais.get(pid))
         p['weight'] = res['scores'][i]
         if res['pct']:
             p['pct'] = res['pct'][i]
@@ -1670,9 +1769,11 @@ def ui_list():
         [t for t in opt_tags.split(',') if t] if opt_rank in ('tags', 'saved', 'unread', 'down', 'cited') else []
     )
     context['tag_view'] = bool(tag_names) and all(t == 'all' or t in tags for t in tag_names)
-    context['n_saved'] = len(saved_rank(opt_tags)[0]) if context['tag_view'] else 0
-    context['n_down'] = len(saved_rank(opt_tags, neg=True)[0]) if context['tag_view'] else 0
-    context['n_unread'] = len(unread_rank(opt_tags)[0]) if context['tag_view'] else 0
+    # the tabs' counts: saved_rank's and unread_rank's lengths, without sorting the papers by time
+    saved = _saved_set(opt_tags) if context['tag_view'] else set()
+    context['n_saved'] = len(saved)
+    context['n_down'] = len(_saved_set(opt_tags, neg=True)) if context['tag_view'] else 0
+    context['n_unread'] = len(saved - get_reads()) if saved else 0
     try:
         if not context['tag_view']:
             context['n_cited'] = 0
@@ -2019,6 +2120,25 @@ STAT_LABELS = {
     'agents.api': 'Agent: JSON API (all)',
     'agents.api_index': 'Agent: JSON API index',
     'agents.llms_txt': 'llms.txt',
+    'agents.make_token': 'Agents: make an access token',
+    'agents.revoke_token': 'Agents: revoke an access token',
+    'agents.oauth_authorize': 'Agents: OAuth consent',
+    'agents.oauth_register': 'Agents: OAuth app registration',
+    'agents.oauth_token': 'Agents: OAuth token',
+    'agents.oauth_server': 'Agents: OAuth metadata',
+    'agents.oauth_resource': 'Agents: OAuth resource metadata',
+    'ui_offline': 'Offline: the reading pack',
+    'ui_offline_pdfs': 'Offline: which PDFs are ready',
+    'offline_pdfs': 'Offline: ask for PDFs',
+    'offline_pdf': 'Offline: a PDF',
+    'unread': 'Mark unread',
+    'ui_history': 'History',
+    'history_undo': 'History: undo',
+    'export_data': 'Export my data',
+    'register_email': 'Email: set an address',
+    'confirm_email': 'Email: confirm an address',
+    'unsubscribe': 'Email: unsubscribe',
+    'delete_account': 'Delete the account',
 }
 
 # the number of arXiv titles changes only with import_snapshot.py --titles, and counting 3M rows
@@ -2065,10 +2185,14 @@ def ui_stats():
     tarr = get_times()[2]  # newest first
     tstr = lambda t: time.strftime('%b %d %Y', time.localtime(t))
     context['num_papers'] = len(tarr)
-    context['earliest_paper'] = tstr(tarr.min()) if len(tarr) else 'N/A'
-    context['latest_paper'] = tstr(tarr.max()) if len(tarr) else 'N/A'
+    context['earliest_paper'] = tstr(tarr[-1]) if len(tarr) else 'N/A'  # newest first
+    context['latest_paper'] = tstr(tarr[0]) if len(tarr) else 'N/A'
     tnow = time.time()
-    context['new_papers'] = [(h, int((tarr > tnow - h * 3600).sum())) for h in (1, 6, 12, 24, 48, 72, 96)]
+    # sorted newest first, so their negatives ascend: a binary search per window, not a pass over all
+    neg = -tarr
+    context['new_papers'] = [
+        (h, int(np.searchsorted(neg, -(tnow - h * 3600), side='left'))) for h in (1, 6, 12, 24, 48, 72, 96)
+    ]
     # how many accounts: only for those logged in (user request); a read-only view into a public profile is anyone's
     if g.user and not g.readonly:
         try:  # statistics only
@@ -2277,6 +2401,7 @@ def add_topics(features, nodes, axis):
 
 
 GHOSTS = 8  # papers close in content to the root paper, but not linked to it by a citation
+GHOST_K = 2000  # papers the rough pass hands to the exact comparison (see ghosts; checked against a full scan)
 
 
 def ghosts(features, pid, skip):
@@ -2286,13 +2411,24 @@ def ghosts(features, pid, skip):
         return []
     x = features['x_emb']
     q = np.asarray(x[rows[pid]], dtype=np.float32)
+    want = GHOSTS + len(skip) + 1
+    if features.get('x_coarse') is not None and features.get('coarse_proj') is not None:
+        # two stages, as the rankings (rank.shortlist): the rough pass over the int8 index picks the papers
+        # worth comparing, only those are read from x_emb (the full scan read all of it, 0.7 GB on 657k papers)
+        okm = _scorable(features, 'emb')[0]
+        cand = scoring.rough_top(features, features['coarse_proj'].T @ q, None, okm, max(GHOST_K, 4 * want))
+        sims = np.asarray(x[cand], dtype=np.float32) @ q
+        top = np.argsort(-sims, kind='stable')[:want]
+        pids = features['pids']
+        out = [(pids[cand[i]], float(sims[i])) for i in top if pids[cand[i]] not in skip and pids[cand[i]] != pid]
+        return out[:GHOSTS]
     sims = np.empty(x.shape[0], dtype=np.float32)
     for i in range(0, x.shape[0], 65536):  # in chunks: never a float copy of the whole matrix
         sims[i : i + 65536] = np.asarray(x[i : i + 65536], dtype=np.float32) @ q
     mask = features.get('emb_mask')
     if mask is not None:
         sims[~np.asarray(mask, dtype=bool)] = -1
-    top = np.argpartition(-sims, GHOSTS + len(skip) + 1)[: GHOSTS + len(skip) + 1]
+    top = np.argpartition(-sims, want)[:want]
     pids = features['pids']
     out = [(pids[i], float(sims[i])) for i in top[np.argsort(-sims[top])] if pids[i] not in skip and pids[i] != pid]
     return out[:GHOSTS]
@@ -2582,6 +2718,7 @@ def ui_offline():
         pids = [p for p in dict.fromkeys(pids) if again or p not in taken]
         found = papers.get_many(pids)
         ais = summaries_info(list(found))  # one lookup, not one per paper (up to OFFLINE_SAVED_MAX of them)
+        prefetch_reviews(found)
         cards = [render_pid(p, found[p], thumb=not extra, ai=ais.get(p)) for p in pids if p in found]
         taken.update(c['id'] for c in cards)
         if cards:
@@ -2595,7 +2732,13 @@ def ui_offline():
             add('digest', 'Digest: ' + s['tag'], [p for p, _ in s['papers']], tag=s['tag'], again=True)
     if get_tags() and features_exist():
         try:
-            res = _ranked('tags', '', 'all', '', str(FOR_YOU_DAYS), 'yes', None, 'auto', 'auto', 'one', limit=200)
+            # the For you page's own query: the ranking it left in the cache, if the user just saw it
+            query = ('tags', '', 'all', '', str(FOR_YOU_DAYS), 'yes', None, 'auto', 'auto', 'one', False)
+            key = _rank_key(query)
+            res = _rank_cache_get(key)
+            if res is None:
+                res = _cache_part(_ranked(*query, limit=RANK_CACHE_RESULTS))
+                _rank_cache_put(key, res)
             add('foryou', 'For you', [p for p in res['pids'] if p not in taken][:OFFLINE_FOR_YOU])
         except Exception as e:  # the pack still has the rest
             print("offline pack, for you: %s" % (e,))
@@ -2825,20 +2968,40 @@ STATIC_REF = re.compile(r'"/static/([^"?]+\.(?:js|css))"')
 IMPORT_MAP = re.compile(r'<script type="importmap">(.*?)</script>', re.S)
 
 
+_shell = [
+    {}
+]  # the built page, swapped in one piece: {'key': mtimes it was built from, 'refs': its static files, 'text', 'csp'}
+
+
 def shell():
     """
     the app's html: every /static url in it gets its file's mtime (?v=), like url_for does, so
     the modules can be cached for good and an update still reaches everyone. the CSP allows
-    the one inline script, the import map, by its hash
+    the one inline script, the import map, by its hash. built once and kept until index.html or
+    one of its files changes (checked by their mtimes: ~30 url_for calls were half the request)
     """
-    with open(SHELL_FILE) as f:
-        text = f.read()
-    text = STATIC_REF.sub(lambda m: '"' + url_for('static', filename=m.group(1)) + '"', text)
-    m = IMPORT_MAP.search(text)
-    digest_ = base64.b64encode(hashlib.sha256(m.group(1).encode()).digest()).decode() if m else ''
-    resp = app.response_class(text, mimetype='text/html')
+    built = _shell[0]
+    try:
+        key = (os.path.getmtime(SHELL_FILE), *(os.path.getmtime(f) for f in built.get('refs', ())))
+    except OSError:
+        key = None
+    if key is None or built.get('key') != key:
+        with open(SHELL_FILE) as f:
+            text = f.read()
+        refs = [os.path.join(app.static_folder, r) for r in STATIC_REF.findall(text)]
+        text = STATIC_REF.sub(lambda m: '"' + url_for('static', filename=m.group(1)) + '"', text)
+        m = IMPORT_MAP.search(text)
+        digest_ = base64.b64encode(hashlib.sha256(m.group(1).encode()).digest()).decode() if m else ''
+        csp = CSP.replace("script-src 'self'", f"script-src 'self' 'sha256-{digest_}'")
+        try:
+            key = (os.path.getmtime(SHELL_FILE), *(os.path.getmtime(f) for f in refs))
+        except OSError:
+            key = None  # a file missing: built again next time
+        built = {'key': key, 'refs': refs, 'text': text, 'csp': csp}
+        _shell[0] = built
+    resp = app.response_class(built['text'], mimetype='text/html')
     resp.headers['Cache-Control'] = 'no-cache'
-    resp.headers['Content-Security-Policy'] = CSP.replace("script-src 'self'", f"script-src 'self' 'sha256-{digest_}'")
+    resp.headers['Content-Security-Policy'] = built['csp']
     return resp
 
 
@@ -3273,12 +3436,14 @@ def ui_digest():
     d = db.get_digest(g.owner)
     if d:
         found = get_papers().get_many(p for s in d['sections'] for p, _ in s['papers'])
+        prefetch_reviews(found)
+        ais = summaries_info(list(found))  # one lookup for the page, not one per card
         sections = []
         for s in d['sections']:
             papers = []
             for pid, score in s['papers']:
                 if pid in found:
-                    papers.append(dict(render_pid(pid, found[pid]), weight=score))
+                    papers.append(dict(render_pid(pid, found[pid], ai=ais.get(pid)), weight=score))
             sections.append({'tag': s['tag'], 'papers': papers})
         add_cites([c for s in sections for c in s['papers']])
         context.update(
@@ -3320,7 +3485,13 @@ def digest_more():
         : DIGEST_MORE + 1
     ]
     found = get_papers().get_many(p for p, _ in picked[:DIGEST_MORE])
-    papers = [dict(render_pid(p, found[p]), weight=round(sc, 4)) for p, sc in picked[:DIGEST_MORE] if p in found]
+    prefetch_reviews(found)
+    ais = summaries_info(list(found))
+    papers = [
+        dict(render_pid(p, found[p], ai=ais.get(p)), weight=round(sc, 4))
+        for p, sc in picked[:DIGEST_MORE]
+        if p in found
+    ]
     add_cites(papers)
     return {'papers': papers, 'more': len(picked) > DIGEST_MORE}
 

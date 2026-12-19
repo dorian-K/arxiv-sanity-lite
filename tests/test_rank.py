@@ -123,6 +123,34 @@ def test_compute_reuses_the_rows_of_unchanged_papers(corpus, features):
     assert 'learning the tfidf vocabulary' in run('--refit')
 
 
+def test_compute_reads_the_typo_words_once_a_day(corpus, features):
+    """scanning the search index for the speller's words is left to the first run of a day (and refits)"""
+    import random
+    import time
+
+    from aslite import db
+    from conftest import make_paper, run_script
+
+    with db.get_papers_db() as pdb:
+        new = [make_paper(600 + i, 'vision', random.Random(i)) for i in range(6)]
+        for p in new:
+            p['summary'] += ' zyxwordium'
+        pdb.upsert(new)
+
+    def run(*a):
+        code, out = run_script('compute.py', '--min_df', '1', '--max_df', '1.0', *a)
+        assert code == 0, out
+        return out, db.load_terms()[0]
+
+    out, terms = run()
+    assert 'typo words kept' in out and 'zyxwordium' not in terms
+    old = time.time() - 21 * 3600
+    os.utime(db.SEARCH_TERMS_FILE, (old, old))
+    out, terms = run()
+    assert 'words for search typo correction' in out and terms['zyxwordium'] == 6
+    assert 'words for search typo correction' in run('--refit')[0]
+
+
 def test_two_stage_ranking_finds_the_same_top_papers(features, monkeypatch):
     """the rough pass (embeddings shrunk by PCA) picks a shortlist; scored exactly, its top is the full ranking's top"""
     from aslite import rank as R
@@ -164,3 +192,38 @@ def test_saved_features_carry_the_rough_index_and_old_ones_load_without(features
     db._features_cache.clear()
     old = db.load_features()
     assert old['x_coarse'] is None and old['x_emb'] is not None
+
+
+def test_a_window_of_rows_is_a_view(features):
+    """_sel of a range shares the corpus' arrays (scipy's own slice and csr_matrix's format check copy them)"""
+    from aslite import rank as R
+
+    x = features['x']
+    n = x.shape[0]
+    part = R._sel(x, slice(n - 30, n))
+    assert np.shares_memory(part.data, x.data) and np.shares_memory(part.indices, x.indices)
+    assert (part != x[n - 30 :]).nnz == 0
+    coef = np.random.default_rng(0).normal(size=x.shape[1]).astype(np.float32)
+    np.testing.assert_array_equal(part @ coef, x[n - 30 :] @ coef)
+
+
+def test_warm_and_concurrent_first_fits(features):
+    """rank.warm builds the lazy per-features parts; threads fitting at once share one native set"""
+    import threading
+
+    from aslite import rank as R, solvers
+
+    f = with_fake_embeddings(features)
+    f['ptoi'] = {p: i for i, p in enumerate(f['pids'])}
+    R.warm(f)
+    assert f.get('_background') and f.get('_scorable')
+    if solvers.backend() == 'native':
+        assert len(f['_lr_sets']) == 1
+    out = []
+    threads = [threading.Thread(target=lambda: out.append(R.fit(f, vision_pids(f)[:3])[1])) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(out) == 4 and all(np.array_equal(out[0], s) for s in out)
+    assert len(f['_background']) == 1 and len(f.get('_lr_sets', {})) <= 1

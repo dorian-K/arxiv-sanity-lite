@@ -11,6 +11,7 @@ RANK_SOLVER picks one: auto (native when it is built, else sklearn), native (fai
 """
 
 import os
+import threading
 
 import numpy as np
 
@@ -22,6 +23,7 @@ SOLVER = os.environ.get('RANK_SOLVER', 'auto')
 # passes; 5e-2 began to reorder the top 25
 TOL = 2e-2
 MAX_ITER = 1000
+_prepared_lock = threading.Lock()
 
 
 def backend():
@@ -121,17 +123,21 @@ def _prepared(features, feats, alpha, bg):
     """the native set of background rows bg for these features and feats: made once, kept in the features dict"""
     sets = features.setdefault('_lr_sets', {})
     key = (feats, float(alpha), id(bg), len(bg))
-    if key not in sets:
-        lib = _lib()
-        (data, indices, indptr, emb), nt, d, ptr64 = _blocks(features, feats)
-        bg64 = _arr(bg, np.int64)
-        p = lambda a: None if a is None else a.ctypes.data  # noqa: E731
-        handle = lib.fastlr_set_new(
-            p(data), p(indices), p(indptr), ptr64, nt, p(emb), d, float(alpha), bg64.ctypes.data, len(bg64)
-        )
-        if not handle:
-            raise MemoryError('fastlr_set_new')
-        sets[key] = (_Set(lib, handle), bg)  # bg too: its id stays unique while the set lives
+    if key in sets:
+        return sets[key][0].handle
+    with _prepared_lock:  # two threads making it at once: the second one's set replaced the first one's,
+        # whose __del__ freed its native memory while the first thread's fastlr_train still read it
+        if key not in sets:
+            lib = _lib()
+            (data, indices, indptr, emb), nt, d, ptr64 = _blocks(features, feats)
+            bg64 = _arr(bg, np.int64)
+            p = lambda a: None if a is None else a.ctypes.data  # noqa: E731
+            handle = lib.fastlr_set_new(
+                p(data), p(indices), p(indptr), ptr64, nt, p(emb), d, float(alpha), bg64.ctypes.data, len(bg64)
+            )
+            if not handle:
+                raise MemoryError('fastlr_set_new')
+            sets[key] = (_Set(lib, handle), bg)  # bg too: its id stays unique while the set lives
     return sets[key][0].handle
 
 

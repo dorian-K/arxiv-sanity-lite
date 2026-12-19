@@ -132,8 +132,13 @@ def _sel(m, rows):
         # scipy copies a sliced csr matrix (0.17 s for a year of papers); this one shares the
         # memory-mapped arrays and only shifts the row pointers
         a, b = rows.start, rows.stop
-        lo, hi = m.indptr[a], m.indptr[b]
-        return sp.csr_matrix((m.data[lo:hi], m.indices[lo:hi], m.indptr[a : b + 1] - lo), shape=(b - a, m.shape[1]))
+        lo, hi = int(m.indptr[a]), int(m.indptr[b])
+        # not csr_matrix((data, indices, indptr)): its format check "prunes" arrays that are views of less
+        # than half their base, i.e. copies them (~10 ms of a 25 ms ranking of a month); these are already in
+        # the corpus' valid csr format, so the arrays are set as they are
+        out = sp.csr_matrix((b - a, m.shape[1]), dtype=m.dtype)
+        out.data, out.indices, out.indptr = m.data[lo:hi], m.indices[lo:hi], m.indptr[a : b + 1] - lo
+        return out
     return m if rows is None else m[rows]
 
 
@@ -228,7 +233,9 @@ def background(features, ok, size):
         pool = np.arange(len(pids)) if ok is None else np.flatnonzero(ok)
         seed = zlib.crc32(f"{len(pids)}|{pids[0]}|{pids[-1]}|{size}".encode())  # the same in every process
         rows = np.random.default_rng(seed).choice(pool, size=min(size, len(pool)), replace=False)
-        cache[key] = np.sort(rows)
+        # setdefault: of two threads drawing it at once, both use the first one's array (the native
+        # solver lays out one set per array, see solvers._prepared)
+        return cache.setdefault(key, np.sort(rows))
     return cache[key]
 
 
@@ -394,7 +401,7 @@ def _scorable(features, feats):
         sample = {'x': features['x'][rows], 'pids': [features['pids'][r] for r in rows]}
         if features.get('x_emb') is not None:
             sample['x_emb'] = np.ascontiguousarray(features['x_emb'][rows], dtype=np.float32)
-        cache[key] = (okm, int(okm.sum()), sample)
+        return cache.setdefault(key, (okm, int(okm.sum()), sample))
     return cache[key]
 
 
@@ -576,3 +583,16 @@ def holdout_ranks(features, pos_pids, neg_pids=(), folds=5, **kwargs):
         for p in test:
             out[p] = (int((ranked > s[ptoi[p]]).sum()) + 1) / len(ranked)  # its place, without sorting
     return out
+
+
+def warm(features):
+    """
+    makes what the first default fit on these features builds lazily (the fixed random papers, the native
+    solver's layout of them, the sketch's sample, the word list), and reads the rough pass's index into
+    the page cache, by fitting one throwaway model: serve.py's warm-up thread calls it once per features
+    version, so no request after compute.py's swap pays for it
+    """
+    ok = usable(features, resolve_feats(features, 'auto'))
+    rows = np.flatnonzero(ok) if ok is not None else np.arange(len(features['pids']))
+    if len(rows):
+        fit(features, [features['pids'][int(rows[-1])]], scores=False)

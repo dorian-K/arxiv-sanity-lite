@@ -64,6 +64,12 @@ export async function api(path, form, { keep = false, queue = true } = {}) {
     let r;
     try {
         r = await ((form === undefined && takeEarly(path)) || fetch(path, opts));
+        // a visitor's slot was taken for a moment (logged-in users go first, serve.py visitor_waits), often
+        // by this very tab's previous search: a page asks again a few times before it says so
+        for (let wait = 400; form === undefined && r.status === 503 && r.headers.get('Retry-After') && wait <= 1600; wait *= 2) {
+            await new Promise(ok => setTimeout(ok, wait));
+            r = await fetch(path, opts);
+        }
     } catch (e) {
         // offline (on a plane): votes, read marks and notes wait on the device, see queueChange
         if (queueable) {

@@ -221,7 +221,7 @@ const onScreen = el => { const r = el.getBoundingClientRect(); return r.bottom >
 const Search = ({ q, d }) => {
     const [value, setValue] = useState(q);
     const field = useRef(null);
-    const live = useRef({ timer: 0, busy: false, next: null, shown: null });
+    const live = useRef({ timer: 0, busy: false, next: null, enter: false, shown: null });
     // the query of the page shown, except when it is one this box searched as it was typed into: the box
     // has more letters by then (back and forward, links and Enter still set it)
     useEffect(() => { if (q !== live.current.shown || document.activeElement !== field.current) setValue(q); }, [q]);
@@ -258,22 +258,36 @@ const Search = ({ q, d }) => {
         if (d && d.viewing && d.owner) p.set('u', d.owner);
         return '/?' + p.toString();
     };
-    // one search at a time: when it is back, its page shows (from the data cache, at once) and the
-    // newest text goes next
+    // the results of what is typed replace each other in the history, and Enter replaces them too: back
+    // goes to the page before the search, not to "transfo"
+    const go = (to, enter) => {
+        const L = live.current;
+        const ours = window.location.href === L.typedHref;
+        navigate(to, { replace: ours || (!enter && Boolean(new URLSearchParams(window.location.search).get('q'))) });
+        L.typedHref = enter ? null : window.location.href;
+    };
+    // one search at a time from this box, typed or entered: when it is back, its page shows (from the data
+    // cache, at once) and the newest text goes next. two at once would also take a visitor's one slot twice
     const run = () => {
         const L = live.current;
         if (L.busy || L.next === null) return;
-        const text = L.next;
+        const text = L.next, enter = L.enter;
         L.next = null;
+        L.enter = false;
         L.busy = true;
         const to = target(text);
+        const from = window.location.href; // only this box's own searches move the page while one is out
         load(listPath(new URL(to, window.location.href))).then(
             () => {
-                if (field.current && field.current.value.trim() === '') return; // cleared meanwhile
+                // Enter, a link or back went elsewhere meanwhile: that page stays (Enter on "diffusion"
+                // once showed the "dif" typed before it)
+                if (window.location.href !== from) return;
+                if (L.next !== null && !enter) return; // more typed meanwhile: that one shows next
+                if (!enter && field.current && field.current.value.trim() === '') return; // cleared meanwhile
                 L.shown = text;
-                navigate(to, { replace: Boolean(new URLSearchParams(window.location.search).get('q')) });
+                go(to, enter);
             },
-            () => {}, // busy or limited: the results on screen stay, Enter says what went wrong
+            () => { if (enter && window.location.href === from) go(to, true); }, // entered: the page says what went wrong
         ).finally(() => { L.busy = false; run(); });
     };
     const onInput = e => {
@@ -286,9 +300,11 @@ const Search = ({ q, d }) => {
     };
     const submit = e => {
         e.preventDefault();
-        clearTimeout(live.current.timer);
-        live.current.next = null;
-        navigate(target(e.target.elements.q.value));
+        const L = live.current, text = e.target.elements.q.value;
+        clearTimeout(L.timer);
+        if (!L.busy) { L.next = null; L.shown = text.trim(); go(target(text), true); return; }
+        L.next = text; // after the search that is out: its answer is dropped, this one shows
+        L.enter = true;
     };
     const keys = MAC ? '⌘K' : 'Ctrl K';
     return html`
@@ -360,7 +376,7 @@ export const ListPage = () => {
     const path = listPath(url);
     const { data: d, error, loading, reload, dataPath, kept } = useData(path, waitingFor(url));
     if (!d) {
-        if (error) return html`<div class="page"><section class="card"><p class="form-error">${error}</p>
+        if (error) return html`<${Search} q=${url.searchParams.get('q') || ''} /><div class="page"><section class="card"><p class="form-error">${error}</p>
             <button type="button" class="btn" onClick=${reload}>Try again</button></section></div>`;
         return html`<${Search} q=${url.searchParams.get('q') || ''} /><${Skeleton} caption=${waitingFor(url)} />`;
     }

@@ -207,3 +207,12 @@ def test_ingest_keeps_its_progress_and_skips_an_odd_note(corpus, monkeypatch):
         assert sorted(got) == ['2601.00006', '2601.00008']
         with rdb.con:
             rdb.con.execute("DELETE FROM reviews WHERE pid IN ('2601.00006', '2601.00008')")
+
+
+def test_authors_given_as_dicts_are_names():
+    from aslite import sources
+
+    o = sources.OPENREVIEW
+    note = {'id': 'X', 'forum': 'X', 'content': {'title': {'value': 'T'}, 'authors': {'value': [
+        'Ann Lee', {'fullname': 'Bo Chen'}, {'name': {'first': 'Cy', 'last': 'Du'}}, {'id': '~x1'}, 7]}}}  # fmt: skip
+    assert [a['name'] for a in o.paper(note, remember=False)['authors']] == ['Ann Lee', 'Bo Chen', 'Cy Du']

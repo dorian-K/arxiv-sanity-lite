@@ -617,6 +617,16 @@ class OpenReview(Source):
         v = content.get(key)
         return v if v1 or not isinstance(v, dict) else v.get('value')
 
+    @staticmethod
+    def _name(a):
+        """an author's name: mostly a string, in some venues' notes a dict (user: four ICML 2026 submissions
+        whose authors stopped every openreview_ingest.py run for two days)"""
+        if isinstance(a, dict):
+            a = a.get('fullname') or a.get('name') or a.get('value') or ''
+            if isinstance(a, dict):  # {'fullname': {'first': ..., 'last': ...}}-like
+                a = ' '.join(str(a.get(k) or '') for k in ('first', 'middle', 'last'))
+        return ' '.join(a.split()) if isinstance(a, str) else ''
+
     def paper(self, note, remember=True):
         """the paper dict of an API note (shaped like arXiv's, see db._paper_to_row), or None if it isn't a paper"""
         c = note.get('content') or {}
@@ -647,7 +657,7 @@ class OpenReview(Source):
             'published': when.strftime('%Y-%m-%dT%H:%M:%SZ'),
             'title': title,
             'summary': ' '.join((val('abstract') or val('TL;DR') or '').split()),
-            'authors': [{'name': a} for a in val('authors') or []],
+            'authors': [{'name': a} for a in map(self._name, val('authors') or []) if a],
             'tags': [{'term': self.category}],
             'arxiv_comment': '' if accepted else venue,
             'arxiv_journal_ref': venue if accepted else '',

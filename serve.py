@@ -802,8 +802,12 @@ def summaries():
         return {'summaries': {}, 'pending': []}
     papers = get_papers()
     pids = [p for p in request.form.get('pids', '').split(',')[:SUMMARY_BATCH] if p and p in papers]
-    ready, pending, _ = request_summaries(pids)
-    return {'summaries': ready, 'pending': pending}
+    ready, pending, left = request_summaries(pids)
+    # left out for the daily cap or the rate limit (not a summary that failed): the card says so rather than
+    # dropping its tabs (user: summaries "suddenly gone" once typed searches had used up the day's cap)
+    known = _refs_db().summaries_of(left) if left and g.user else {}
+    limited = [p for p in left if (known.get(p) or {}).get('status') != 'error'] if g.user else []
+    return {'summaries': ready, 'pending': pending, 'limited': limited}
 
 
 def render_pid(pid, d=None, thumb=True, ai=...):

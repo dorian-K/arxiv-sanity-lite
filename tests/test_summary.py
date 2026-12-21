@@ -145,8 +145,12 @@ def test_pages_get_summaries_from_the_abstract_in_the_background(client, corpus,
     import serve
 
     pids = sorted(corpus)[:3]
-    # visitors who aren't logged in never start a model call
-    assert client.post('/summaries', data={'pids': ','.join(pids)}).get_json() == {'summaries': {}, 'pending': []}
+    # visitors who aren't logged in never start a model call (their cards say "log in", not "used up")
+    assert client.post('/summaries', data={'pids': ','.join(pids)}).get_json() == {
+        'summaries': {},
+        'pending': [],
+        'limited': [],
+    }
     assert client.get('/ui/me').get_json()['summaries_ask'] is False
     login(client)
     assert client.get('/ui/me').get_json()['summaries_ask'] is True
@@ -173,10 +177,14 @@ def test_pages_get_summaries_from_the_abstract_in_the_background(client, corpus,
     monkeypatch.setattr(serve, 'SUMMARY_MAX_DAY', 4)
     rest = sorted(corpus)[10:14]
     r = client.post('/summaries', data={'pids': ','.join(rest)}).get_json()
-    assert r['pending'] == []
+    assert r['pending'] == [] and r['limited'] == rest  # the cards say why (the failed one isn't "limited")
+    assert client.post('/summaries', data={'pids': other}).get_json()['limited'] == []
     # off: nothing at all
     monkeypatch.setenv('SUMMARIES_ENABLED', '0')
-    assert client.post('/summaries', data={'pids': ','.join(pids)}).get_json() == {'summaries': {}, 'pending': []}
+    assert client.post('/summaries', data={'pids': ','.join(pids)}).get_json() == {
+        'summaries': {},
+        'pending': [],
+    }
     assert all(p['ai'] is None for p in client.get('/ui/list?rank=time').get_json()['papers'])
 
 

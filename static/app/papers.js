@@ -156,11 +156,12 @@ const NoteBox = ({ pid, note, setNote, editing, setEditing }) => {
 // AI summaries (aslite/summary.py): for logged-in users, cards that come without one ask /summaries for it, all the
 // cards of a page in one request, so they are made together; the card shows a blanked copy
 // meanwhile, and the page asks again until each is there (or gives up after ~2 minutes)
-const aiSummaries = {}; // pid -> fields | 'pending' | 'none'
+const aiSummaries = {}; // pid -> fields | 'pending' | 'none' | 'limited'
 const aiListeners = new Set();
 const aiShown = new Map(); // pid -> cards showing it now: only those are asked about again
 const aiNoneAt = {}; // pid -> when it was given up on: asked again after NONE_RETRY_MS (a rate limit, a hiccup)
 const NONE_RETRY_MS = 60000;
+const SUMMARY_DWELL_MS = 1500;
 let aiWanted = new Set();
 let aiTimer = null;
 const aiNotify = () => aiListeners.forEach(f => f());
@@ -171,6 +172,7 @@ const askSummaries = (pids, round) => {
             Object.assign(aiSummaries, res.summaries);
             const pending = res.pending.filter(p => !res.summaries[p]);
             pids.forEach(p => { if (!res.summaries[p] && !pending.includes(p)) giveUp(p); });
+            (res.limited || []).forEach(p => { aiSummaries[p] = 'limited'; }); // asked again after NONE_RETRY_MS too
             // cards left behind (another page by now) aren't polled for: asked again if they show again
             const still = pending.filter(p => aiShown.get(p) > 0);
             pending.filter(p => !still.includes(p)).forEach(p => { delete aiSummaries[p]; });
@@ -181,7 +183,8 @@ const askSummaries = (pids, round) => {
         .catch(() => { pids.forEach(giveUp); aiNotify(); });
 };
 const wantSummary = pid => {
-    if (pid in aiSummaries && !(aiSummaries[pid] === 'none' && Date.now() - aiNoneAt[pid] > NONE_RETRY_MS)) return;
+    const gaveUp = aiSummaries[pid] === 'none' || aiSummaries[pid] === 'limited';
+    if (pid in aiSummaries && !(gaveUp && Date.now() - aiNoneAt[pid] > NONE_RETRY_MS)) return;
     aiSummaries[pid] = 'pending';
     aiWanted.add(pid);
     clearTimeout(aiTimer);
@@ -198,8 +201,10 @@ const useAiSummary = p => {
         const f = () => bump(x => x + 1);
         aiListeners.add(f);
         aiShown.set(p.id, (aiShown.get(p.id) || 0) + 1);
-        if (m.summaries_ask && !p.ai) wantSummary(p.id);
-        return () => { aiListeners.delete(f); aiShown.set(p.id, aiShown.get(p.id) - 1); };
+        // asked for once the card has stayed a moment: the pages of a search typed letter by letter come and go
+        // within a fraction of a second, and asking for each of their cards used up the day's summaries (user)
+        const ask = m.summaries_ask && !p.ai ? setTimeout(() => wantSummary(p.id), SUMMARY_DWELL_MS) : 0;
+        return () => { clearTimeout(ask); aiListeners.delete(f); aiShown.set(p.id, aiShown.get(p.id) - 1); };
     }, [p.id]);
     if (!m.summaries_on) return null;
     // only logged-in users' pages ask for missing ones (each is a model call); others show what exists
@@ -219,18 +224,20 @@ const AiSummary = ({ s }) => {
 // sweeping across it. a visitor's (or a read-only viewer's) card for a paper without a summary: the
 // tab is there but grayed out, and a popover on hover (or tap, which focuses it) says that nothing
 // is being written
+const LIMITED = "No summary yet: today's AI summaries are used up (the site's daily limit). Asked again in a minute; the abstract is here meanwhile.";
 const noSummary = () => (!me.get().user
     ? 'No summary for this paper yet, and none is being generated: summaries are written only for logged-in users. Log in to get them.'
     : "No summary for this paper yet, and none is being generated: summaries are written only on your own account's pages.");
 const AboutTabs = ({ ai, tab, setTab }) => html`
     <div class="rel_tabs" role="tablist">
         <button type="button" role="tab" aria-selected=${tab === 'summary'} disabled=${ai === 'pending'}
-                class=${(tab === 'summary' ? 'on' : '') + (ai === 'pending' ? ' loading' : '') + (ai === 'login' ? ' unavailable' : '')}
-                onClick=${() => ai !== 'login' && setTab('summary')} aria-description=${ai === 'login' ? noSummary() : null}
+                class=${(tab === 'summary' ? 'on' : '') + (ai === 'pending' ? ' loading' : '') + (ai === 'login' || ai === 'limited' ? ' unavailable' : '')}
+                onClick=${() => ai !== 'login' && ai !== 'limited' && setTab('summary')}
+                aria-description=${ai === 'login' ? noSummary() : ai === 'limited' ? LIMITED : null}
                 title=${ai === 'pending' ? 'an AI model is summarizing this paper, a few seconds'
-                    : ai === 'login' ? null : 'a short AI summary: problem, approach, result, caveat'}>
+                    : ai === 'login' || ai === 'limited' ? null : 'a short AI summary: problem, approach, result, caveat'}>
             <span class="ai-badge">AI</span><span class="tablabel">Summary</span>
-            ${ai === 'login' ? html`<span class="tabpop" role="tooltip">${noSummary()}</span>` : null}</button>
+            ${ai === 'login' || ai === 'limited' ? html`<span class="tabpop" role="tooltip">${ai === 'login' ? noSummary() : LIMITED}</span>` : null}</button>
         <button type="button" role="tab" aria-selected=${tab === 'abstract'} class=${tab === 'abstract' ? 'on' : ''}
                 onClick=${() => setTab('abstract')} title="the authors' abstract">Abstract</button>
     </div>`;

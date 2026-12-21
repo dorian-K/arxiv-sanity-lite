@@ -177,6 +177,28 @@ def due(con, vid, active):
     return time.time() - t >= DUE[kind]
 
 
+def sync_round(con):
+    """every venue that is due, the running ones first; one that fails waits its turn, the others go on"""
+    try:
+        active = get(API[0] + '/groups', {'id': 'active_venues'})['groups'][0]['members']
+        past = get(API[0] + '/groups', {'id': 'venues'})['groups'][0]['members']
+        past.sort(key=lambda v: max(re.findall(r'(?:19|20)\d\d', v) or ['0']), reverse=True)  # newest first
+        for vid in dict.fromkeys(active + past):  # the running ones first
+            if due(con, vid, set(active)):
+                try:
+                    print(vid, sync_venue(con, vid), flush=True)
+                except urllib.error.HTTPError as e:  # this venue's trouble, not the others'
+                    print(f'{vid}: {e}', flush=True)
+                    if e.code in (403, 404):  # not readable: asked again when it is due, not every round
+                        with con:
+                            con.execute(
+                                'INSERT INTO venues VALUES (?, ?, NULL, 0, 0) ON CONFLICT(id) DO UPDATE SET t = excluded.t',
+                                (vid, time.time()),
+                            )
+    except Exception as e:  # OpenReview down: the next round
+        print(f'sync: {e}', flush=True)
+
+
 def main(args):
     con = connect()
     if '--venue' in args:
@@ -192,18 +214,7 @@ def main(args):
             print(f'wanted: {e}', flush=True)
         if sync and time.time() >= next_round:
             next_round = time.time() + ROUND
-            try:
-                active = get(API[0] + '/groups', {'id': 'active_venues'})['groups'][0]['members']
-                past = get(API[0] + '/groups', {'id': 'venues'})['groups'][0]['members']
-                past.sort(key=lambda v: max(re.findall(r'(?:19|20)\d\d', v) or ['0']), reverse=True)  # newest first
-                for vid in dict.fromkeys(active + past):  # the running ones first
-                    if due(con, vid, set(active)):
-                        try:
-                            print(vid, sync_venue(con, vid), flush=True)
-                        except urllib.error.HTTPError as e:  # this venue's trouble, not the others'
-                            print(f'{vid}: {e}', flush=True)
-            except Exception as e:  # OpenReview down: the next round
-                print(f'sync: {e}', flush=True)
+            sync_round(con)
         time.sleep(2)
 
 

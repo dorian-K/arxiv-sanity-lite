@@ -256,3 +256,30 @@ def test_notes_of_any_shape_never_raise():
                     field,
                     shape,
                 )
+
+
+def test_a_venue_that_answers_403_or_404_waits_its_turn(tmp_path, monkeypatch):
+    """ICCV 2023 (403) or a removed workshop (404) once got a request every round, i.e. hourly"""
+    import urllib.error
+
+    import openreview_agent as agent
+
+    con = agent.connect(str(tmp_path))
+    asked = []
+
+    def get(url, params):
+        if url.endswith('/groups'):
+            return {
+                'groups': [
+                    {'members': ['Gone/2026/W'] if params['id'] == 'active_venues' else ['ICCV/2023/Conference']}
+                ]
+            }
+        asked.append(params.get('id') or params.get('invitation'))
+        raise urllib.error.HTTPError(url, 404 if 'Gone' in str(asked[-1]) else 403, 'no', {}, None)
+
+    monkeypatch.setattr(agent, 'get', get)
+    agent.sync_round(con)
+    first = len(asked)
+    assert first and con.execute('SELECT count(*) FROM venues').fetchone() == (2,)
+    agent.sync_round(con)
+    assert len(asked) == first  # nothing asked again before it is due

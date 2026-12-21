@@ -195,3 +195,43 @@ def test_user_reads_share_one_connection_per_thread(corpus):
         if os.path.exists(f):
             os.remove(f)
     assert db.get_tags('alice') == {'nlp': {'p3'}}
+
+
+def test_searches_made_ahead_match_the_index(corpus):
+    """compute.py's warm_search: one word from search_cache.sqlite, papers added since scored with the same
+    bm25 as FTS5's, gives what the index itself gives"""
+    pids = sorted(corpus)
+    with db.get_papers_db() as pdb:
+        words = ['pap', 'paper', 'vision']
+        assert pdb.warm_search(words, 60) == 3
+        assert pdb.warm_search(words, 60) == 0  # fresh ones are kept
+        # new papers after it: one with the word in the title, in the abstract, with accents, and without it
+        base = corpus[pids[0]]
+        new = [
+            dict(base, _id='2612.00001', title='Paper on papers', _time=base['_time'] + 1),
+            dict(base, _id='2612.00002', title='Other', summary='a paper, Pápers and more', _time=base['_time'] + 2),
+            dict(base, _id='2612.00003', title='Nothing', summary='no such word', _time=base['_time'] + 3),
+        ]
+        pdb.upsert(new)
+        for w in words:
+            db._search_cache_clear()
+            shared = pdb._shared([w], 2000)
+            assert shared is not None
+            direct = pdb._search([w], 2000)
+            assert shared[0] == direct[0], w
+            # the made-ahead scores use the index statistics of then: 3 papers more (of 120) shift them a little
+            assert max(abs(a - b) / b for a, b in zip(shared[1], direct[1], strict=True)) < 0.05
+        # with the index's statistics of now, the Python bm25 is FTS5's own
+        nrow, avgdl = pdb._fts_stats()
+        term = pdb._terms(['pap'])[0]
+        nhit = pdb.con.execute('SELECT count(*) FROM papers_fts WHERE papers_fts MATCH ?', (term,)).fetchone()[0]
+        index = db._NewPapers(pdb.con, 0)
+        ours = {
+            index.pids[i]: db._bm25(f, index.length[i], nrow, avgdl, nhit)
+            for i, f in index.matches('pap', True, 0).items()
+        }
+        theirs = dict(pdb._run(term, 10000))
+        assert ours.keys() == theirs.keys() and '2612.00002' in ours and '2612.00003' not in ours
+        assert max(abs(ours[p] - theirs[p]) / theirs[p] for p in ours) < 1e-12
+        assert pdb._shared(['paper', 'vision'], 2000) is None  # one word only
+        pdb.warm_new_papers()

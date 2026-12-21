@@ -49,7 +49,7 @@ The project is **Arxiv Resanity**, a fork of karpathy's arxiv-sanity-lite; say "
 - The button row above the list stays short (Share, Cards, Titles): preferences go in the profile and are offered on the card when behavior suggests them.
 - The header is folder tabs with drawn line icons (`ICONS`), order home, to read, digest, newest, add, offline, agents; on phones a tab bar under the name. Details and the visitor and small-phone variants are in docs/architecture.md; new pages get a `Tab` with an icon.
 - Light and dark: the ☾/☀ toggle, colors defined once in style.css with `light-dark()` (no `prefers-color-scheme` blocks).
-- The main page's search box is focused on load, except on touch screens (the keyboard would pop up). Off-site links open in a new tab.
+- Search should feel instant (user): the box is focused on load and when coming back to the tab, Ctrl+K / ⌘K or / jump to it (shown in the box), and results come as you type; all of it except on touch screens, where focusing pops up the keyboard. Off-site links open in a new tab.
 - The citation graph runs at a steady 60 fps (user): nothing slow to paint goes on the page's thread.
 
 ## Infrastructure

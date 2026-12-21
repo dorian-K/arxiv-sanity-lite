@@ -31,6 +31,30 @@ REFIT_DAYS = 30  # the tfidf vocabulary and idf are learned again after this man
 REFIT_GROWTH = 0.1  # ... or once there are this much more papers than when they were learned
 # (the embeddings' PCA likewise, counting the papers with an embedding; see embed.embed_papers)
 TERMS_HOURS = 20  # the search's typo words are read again after this long (~20-40 s), so once a day
+# searches matching this many papers or more take 0.1-0.6 s (bm25 per match): the common words and the
+# starts of words someone is typing ('tra'), made ahead into search_cache.sqlite (warm_search) within
+# SEARCH_WARM_S seconds a run, the least fresh first, so a day's runs refresh them all
+SEARCH_WARM_DOCS = 30000
+SEARCH_WARM_S = float(os.environ.get('SEARCH_WARM_S', '300'))
+
+
+def search_warm_words(terms, min_docs=SEARCH_WARM_DOCS):
+    """
+    the one-word searches worth making ahead, most papers first: every word or word start (3+ letters,
+    as typed letter by letter: search matches prefixes) that the words it begins are in min_docs papers
+    """
+    from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS
+
+    total = {}
+    for w, n in terms.items():
+        if w in ENGLISH_STOP_WORDS:
+            continue
+        if len(w) < 3:
+            total[w] = total.get(w, 0) + n
+        for k in range(3, len(w) + 1):
+            total[w[:k]] = total.get(w[:k], 0) + n  # a paper counts once per word: a rough upper bound
+    return [w for w, n in sorted(total.items(), key=lambda x: -x[1]) if n >= min_docs and w not in ENGLISH_STOP_WORDS]
+
 
 # -----------------------------------------------------------------------------
 
@@ -242,5 +266,10 @@ if __name__ == '__main__':
         phases['terms'] = time.time() - t0
     else:
         print(f"search typo words kept (read {(time.time() - saved) / 3600:.1f} h ago)")
+    if terms and SEARCH_WARM_S > 0:
+        t0 = time.time()
+        n = pdb.warm_search(search_warm_words(terms), SEARCH_WARM_S)
+        print(f"{n} common searches made ahead")
+        phases['search'] = time.time() - t0
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024  # MB (Linux reports KB)
     put_job('compute', time.time() - t_start, papers=len(pids), embedded=n_emb, peak_mb=round(peak), phases=phases)

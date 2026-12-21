@@ -227,3 +227,12 @@ def test_warm_and_concurrent_first_fits(features):
         t.join()
     assert len(out) == 4 and all(np.array_equal(out[0], s) for s in out)
     assert len(f['_background']) == 1 and len(f.get('_lr_sets', {})) <= 1
+
+
+def test_search_warm_words_are_the_slow_searches():
+    import compute
+
+    terms = {'model': 50000, 'models': 20000, 'modular': 9000, 'the': 90000, 'xy': 40000, 'rare': 10}
+    words = compute.search_warm_words(terms, min_docs=30000)
+    assert words[:2] == ['mod', 'mode']  # word starts as typed, most papers first
+    assert 'model' in words and 'xy' in words and 'the' not in words and 'rare' not in words

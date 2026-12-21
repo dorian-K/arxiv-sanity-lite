@@ -2,7 +2,7 @@
 // search, newest, similar to a paper), with the user's tags, the tabs of a tag and the
 // ranking's settings. every choice changes the address and fetches /ui/list with it
 import { matcher } from 'app/highlight';
-import { html, setShared, useState, useEffect, useRef, me, api, useData, navigate, location, tagRequest, canEdit, Err, useAction, prefetchOnHover, costly } from 'app/lib';
+import { html, setShared, useState, useEffect, useRef, me, api, useData, load, navigate, location, tagRequest, canEdit, Err, useAction, prefetchOnHover, costly } from 'app/lib';
 import { Page, PaperList, Skeleton, ViewSwitch, WordList, TagCheck, ViewBanner, tagUrl, FOR_YOU_DAYS, withMadeTags } from 'app/papers';
 
 // a page address -> the address of its data
@@ -208,27 +208,98 @@ const Welcome = ({ d, m }) => {
     </section>`;
 };
 
-// search on its own: it doesn't take over the filters of the page it was typed on
+// search on its own: it doesn't take over the filters of the page it was typed on. it searches as you type
+// (user: "super snappy"): after a short pause the results come in place, one request at a time per tab
+// (the next one goes when the last is back, with what is typed by then), and the address follows without
+// a new history entry per letter. Ctrl+K (⌘K) or / jumps to it, and coming back to the tab puts the
+// cursor in it when it is on screen and nothing else is being typed into
+const TYPE_PAUSE = 120; // ms without a key before a search goes out
+const FINE = typeof matchMedia !== 'undefined' && matchMedia('(pointer: fine)').matches; // no touch keyboard to pop up
+const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+const typing = el => el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName));
+const onScreen = el => { const r = el.getBoundingClientRect(); return r.bottom > 0 && r.top < window.innerHeight && r.width > 0; };
 const Search = ({ q, d }) => {
     const [value, setValue] = useState(q);
-    useEffect(() => setValue(q), [q]);
-    // the box is ready to type into when the site opens (user request); not on touch screens, where
-    // focusing it would pop up the keyboard over the papers, and never taken from a field already in use
     const field = useRef(null);
+    const live = useRef({ timer: 0, busy: false, next: null, shown: null });
+    // the query of the page shown, except when it is one this box searched as it was typed into: the box
+    // has more letters by then (back and forward, links and Enter still set it)
+    useEffect(() => { if (q !== live.current.shown || document.activeElement !== field.current) setValue(q); }, [q]);
+    const grab = () => { const el = field.current; if (el) { el.focus({ preventScroll: true }); el.select(); } };
     useEffect(() => {
-        const el = field.current, active = document.activeElement;
-        if (el && matchMedia('(pointer: fine)').matches && (!active || active === document.body)) el.focus({ preventScroll: true });
+        // the box is ready to type into when the site opens (user request); never taken from a field in use
+        if (FINE && !typing(document.activeElement)) field.current && field.current.focus({ preventScroll: true });
+        const key = e => {
+            if ((e.key === 'k' || e.key === 'K') && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) { e.preventDefault(); grab(); }
+            else if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !typing(document.activeElement)) { e.preventDefault(); grab(); }
+        };
+        // back from another tab or window: the cursor goes in the box, unless something else has it or
+        // text is selected (someone copying from the page)
+        const back = () => {
+            const el = field.current, sel = window.getSelection && window.getSelection();
+            if (!FINE || !el || document.visibilityState === 'hidden' || !onScreen(el)) return;
+            if (typing(document.activeElement) && document.activeElement !== el) return;
+            if (sel && !sel.isCollapsed && document.activeElement !== el) return;
+            grab();
+        };
+        const vis = () => document.visibilityState === 'visible' && back();
+        document.addEventListener('keydown', key);
+        window.addEventListener('focus', back);
+        document.addEventListener('visibilitychange', vis);
+        return () => {
+            document.removeEventListener('keydown', key);
+            window.removeEventListener('focus', back);
+            document.removeEventListener('visibilitychange', vis);
+            clearTimeout(live.current.timer);
+        };
     }, []);
+    const target = text => {
+        const p = new URLSearchParams({ q: text });
+        if (d && d.viewing && d.owner) p.set('u', d.owner);
+        return '/?' + p.toString();
+    };
+    // one search at a time: when it is back, its page shows (from the data cache, at once) and the
+    // newest text goes next
+    const run = () => {
+        const L = live.current;
+        if (L.busy || L.next === null) return;
+        const text = L.next;
+        L.next = null;
+        L.busy = true;
+        const to = target(text);
+        load(listPath(new URL(to, window.location.href))).then(
+            () => {
+                if (field.current && field.current.value.trim() === '') return; // cleared meanwhile
+                L.shown = text;
+                navigate(to, { replace: Boolean(new URLSearchParams(window.location.search).get('q')) });
+            },
+            () => {}, // busy or limited: the results on screen stay, Enter says what went wrong
+        ).finally(() => { L.busy = false; run(); });
+    };
+    const onInput = e => {
+        const text = e.target.value;
+        setValue(text);
+        const L = live.current;
+        clearTimeout(L.timer);
+        if (text.trim().length < 2) { L.next = null; return; } // one letter finds nothing worth showing
+        L.timer = setTimeout(() => { L.next = text.trim(); run(); }, TYPE_PAUSE);
+    };
     const submit = e => {
         e.preventDefault();
-        const p = new URLSearchParams({ q: e.target.elements.q.value });
-        if (d && d.viewing && d.owner) p.set('u', d.owner);
-        navigate('/?' + p.toString());
+        clearTimeout(live.current.timer);
+        live.current.next = null;
+        navigate(target(e.target.elements.q.value));
     };
+    const keys = MAC ? '⌘K' : 'Ctrl K';
     return html`
     <form id="searchrow" onSubmit=${submit}>
-        <input name="q" type="search" id="qfield" ref=${field} value=${value} onInput=${e => setValue(e.target.value)}
-               placeholder="Search papers…" aria-label="search" />
+        <span class="qbox">
+            <input name="q" type="search" id="qfield" ref=${field} value=${value} onInput=${onInput}
+                   placeholder="Search papers…" aria-label="search" autocomplete="off"
+                   title=${FINE ? 'search titles, authors and abstracts; results come as you type (' + keys + ' or / to jump here)' : 'search titles, authors and abstracts'}
+                   aria-keyshortcuts=${MAC ? 'Meta+K /' : 'Control+K /'} />
+            ${FINE ? html`<kbd class="qkeys" aria-hidden="true" title=${'press ' + keys + ' (or /) anywhere on the page to jump to the search'}>${keys}</kbd>` : null}
+        </span>
         <button type="submit" class="btn btn-primary">Search</button>
     </form>`;
 };

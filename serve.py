@@ -372,6 +372,8 @@ def _warm_caches():
                     warm_rank(features)  # what the first fit on new features would build (rank.warm)
                     warmed[0] = features['_version']
             get_speller()
+            with db.get_papers_db() as pdb:
+                pdb.warm_new_papers()  # the words of papers newer than the searches made ahead
         except Exception as e:  # e.g. a database mid-replace: try again next round
             print("cache warmup failed: %s" % (e,))
         time.sleep(15)

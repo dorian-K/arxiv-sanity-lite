@@ -17,6 +17,7 @@ All databases run in WAL mode, so the web server keeps reading while the updater
 
 import io
 import os
+import math
 import re
 import json
 import time
@@ -25,6 +26,7 @@ import hashlib
 import fcntl
 import shutil
 import sqlite3
+import unicodedata
 import secrets
 import threading
 import contextvars
@@ -161,6 +163,95 @@ SEARCH_CACHE_SIZE = 32  # ~200 kB each at the full limit
 SEARCH_CACHE_TTL = 600
 _search_cache = OrderedDict()
 _search_cache_lock = threading.Lock()
+
+# the slowest searches (one common word or the start of one, as typed: 'tra' matches 400k papers) are made
+# ahead by compute.py (warm_search) into search_cache.sqlite next to papers.sqlite, shared by every worker.
+# papers added since are scored in Python with FTS5's own bm25 and the index's statistics of then
+# (_bm25: equal to FTS5's to 1e-15) and merged in: the index can't be asked for new papers only, a prefix's
+# rowid > n query still reads every match. only compute.py writes it, from the index's own words, so no
+# query anyone typed is stored. safe to delete
+SEARCH_SHARED_TTL = 36 * 3600  # older ones aren't used (scores drift as papers come and change)
+SEARCH_SHARED_NEW_MAX = 20000  # more new papers than this: searched in the index again
+SEARCH_SHARED_SCHEMA = """
+CREATE TABLE IF NOT EXISTS results (
+    key TEXT PRIMARY KEY,
+    made REAL NOT NULL,
+    upto INTEGER NOT NULL,
+    nrow INTEGER NOT NULL,
+    avgdl REAL NOT NULL,
+    nhit INTEGER NOT NULL,
+    pids TEXT NOT NULL,
+    scores BLOB NOT NULL
+) WITHOUT ROWID;
+"""
+_FTS_TOKEN = re.compile(r'[^\W_]+')  # unicode61: letters and digits, everything else separates
+
+
+def _varint(b, i):
+    """SQLite's varint at b[i]: (value, next i)"""
+    v = 0
+    for _ in range(8):
+        c = b[i]
+        i += 1
+        v = (v << 7) | (c & 0x7F)
+        if not c & 0x80:
+            return v, i
+    return (v << 8) | b[i], i + 1
+
+
+def _fts_tokens(text):
+    """the words FTS5's unicode61 tokenizer (remove_diacritics 2) makes of text"""
+    text = unicodedata.normalize('NFKD', (text or '').lower())
+    return _FTS_TOKEN.findall(''.join(c for c in text if not unicodedata.combining(c)))
+
+
+def _bm25(freq, length, nrow, avgdl, nhit):
+    """FTS5's bm25 (fts5_aux.c, k1 1.2, b 0.75) of one word in a paper: freq its count weighted by column
+    (SEARCH_WEIGHTS), length the paper's words; as search() scores it (higher is better)"""
+    idf = math.log((nrow - nhit + 0.5) / (nhit + 0.5))
+    idf = idf if idf > 0 else 1e-6
+    return idf * freq * 2.2 / (freq + 1.2 * (0.25 + 0.75 * length / avgdl))
+
+
+class _NewPapers:
+    """the words of the papers after rowid `after`, per process, for scoring them without the index"""
+
+    _lock = threading.Lock()
+    _built = {}  # papers.sqlite path -> _NewPapers
+
+    def __init__(self, con, after):
+        self.after, self.newest = after, con.execute('SELECT COALESCE(MAX(n), 0) FROM papers').fetchone()[0]
+        self.n, self.pids, self.length, self.words = [], [], [], {}  # words: token -> {paper: weighted count}
+        for n, pid, *cols in con.execute('SELECT n, id, title, authors, summary FROM papers WHERE n > ?', (after,)):
+            i = len(self.pids)
+            self.n.append(n)
+            self.pids.append(pid)
+            length = 0
+            for weight, text in zip(SEARCH_WEIGHTS, cols, strict=True):
+                tokens = _fts_tokens(text)
+                length += len(tokens)
+                for t in tokens:
+                    d = self.words.setdefault(t, {})
+                    d[i] = d.get(i, 0.0) + weight
+            self.length.append(length)
+
+    @classmethod
+    def get(cls, con, path, after, newest):
+        with cls._lock:
+            have = cls._built.get(path)
+            if have is None or have.after > after or have.newest != newest:
+                have = cls._built[path] = _NewPapers(con, after)
+            return have
+
+    def matches(self, word, prefix, after):
+        """{paper index: weighted count} of the papers after rowid `after` that have the word"""
+        out = {}
+        for t, d in self.words.items():
+            if t.startswith(word) if prefix else t == word:
+                for i, f in d.items():
+                    if self.n[i] > after:
+                        out[i] = out.get(i, 0.0) + f
+        return out
 
 
 def _files_state(path):
@@ -399,7 +490,8 @@ class PapersDB:
             if hit is not None and now - hit[0] < SEARCH_CACHE_TTL:
                 _search_cache.move_to_end(key)
                 return list(hit[1]), list(hit[2])
-        pids, scores = self._search(words, limit)
+        hit = self._shared(words, limit)
+        pids, scores = hit if hit is not None else self._search(words, limit)
         with _search_cache_lock:
             _search_cache[key] = (now, tuple(pids), tuple(scores))
             _search_cache.move_to_end(key)
@@ -407,18 +499,132 @@ class PapersDB:
                 _search_cache.popitem(last=False)
         return pids, scores
 
+    @staticmethod
+    def _terms(words):
+        return [f'"{w}"*' if len(w) >= 3 else f'"{w}"' for w in words]
+
+    def _run(self, match, n, after=0):
+        """the best n (pid, score) for an FTS5 query, of the papers with rowid > after"""
+        bm25 = 'bm25(papers_fts, %s)' % ', '.join(str(w) for w in SEARCH_WEIGHTS)
+        # rank inside the index and join only the best: joining every match costs as much again
+        return self.con.execute(
+            f"SELECT p.id, s FROM (SELECT rowid AS r, -{bm25} AS s FROM papers_fts "
+            f"WHERE papers_fts MATCH ? AND rowid > ? ORDER BY {bm25} LIMIT ?) JOIN papers p ON p.n = r ORDER BY s DESC",
+            (match, after, n),
+        ).fetchall()
+
+    def _shared_path(self):
+        return os.path.join(os.path.dirname(os.path.abspath(self.path)), 'search_cache.sqlite')
+
+    @staticmethod
+    def _shared_key(words, limit):
+        return json.dumps([list(words), limit, list(SEARCH_WEIGHTS)])
+
+    def _shared(self, words, limit):
+        """search() of one word from search_cache.sqlite with the papers added since merged in, or None"""
+        path = self._shared_path()
+        if len(words) != 1 or not os.path.exists(path):
+            return None
+        try:
+            con = sqlite3.connect(f'file:{path}?mode=ro', uri=True, timeout=5)
+            try:
+                row = con.execute(
+                    'SELECT made, upto, nrow, avgdl, nhit, pids, scores FROM results WHERE key = ?',
+                    (self._shared_key(words, limit),),
+                ).fetchone()
+            finally:
+                con.close()
+        except sqlite3.Error:
+            return None
+        if row is None or time.time() - row[0] > SEARCH_SHARED_TTL:
+            return None
+        made, upto, nrow, avgdl, nhit, pids, scores = row
+        pids = pids.split('\n') if pids else []
+        scores = np.frombuffer(scores, dtype=np.float64).tolist()
+        newest = self.con.execute('SELECT COALESCE(MAX(n), 0) FROM papers').fetchone()[0]
+        if newest - upto > SEARCH_SHARED_NEW_MAX:
+            return None
+        if newest > upto:
+            word = words[0]
+            index = _NewPapers.get(self.con, os.path.abspath(self.path), upto, newest)
+            hits = index.matches(word, len(word) >= 3, upto)
+            new = [(index.pids[i], _bm25(f, index.length[i], nrow, avgdl, nhit)) for i, f in hits.items()]
+            if new:
+                known = {p for p, _ in new}
+                merged = new + [(p, sc) for p, sc in zip(pids, scores, strict=True) if p not in known]
+                merged.sort(key=lambda r: -r[1])
+                pids, scores = [p for p, _ in merged[:limit]], [sc for _, sc in merged[:limit]]
+        return pids, scores
+
+    def warm_new_papers(self):
+        """reads the papers newer than the oldest search made ahead (see _shared), so no search waits for it"""
+        path = self._shared_path()
+        if not os.path.exists(path):
+            return
+        con = sqlite3.connect(f'file:{path}?mode=ro', uri=True, timeout=5)
+        try:
+            upto = con.execute(
+                'SELECT MIN(upto) FROM results WHERE made > ?', (time.time() - SEARCH_SHARED_TTL,)
+            ).fetchone()[0]
+        finally:
+            con.close()
+        newest = self.con.execute('SELECT COALESCE(MAX(n), 0) FROM papers').fetchone()[0]
+        if upto is not None and upto < newest and newest - upto <= SEARCH_SHARED_NEW_MAX:
+            _NewPapers.get(self.con, os.path.abspath(self.path), upto, newest)
+
+    def _fts_stats(self):
+        """(papers, average words per paper) of the search index, as its bm25 uses them"""
+        block = self.con.execute('SELECT block FROM papers_fts_data WHERE id = 1').fetchone()
+        vals, i = [], 0
+        while block and i < len(block[0]):
+            v, i = _varint(block[0], i)
+            vals.append(v)
+        nrow = vals[0] if vals else 0
+        return nrow, (sum(vals[1:]) / nrow if nrow else 1.0)
+
+    def warm_search(self, words, budget, limit=2000, fresh=20 * 3600):
+        """
+        makes the searches of these single words (or word starts) ahead into search_cache.sqlite, the
+        least fresh first, until budget seconds are used; skips those made within fresh seconds. returns
+        how many it made
+        """
+        con = connect(self._shared_path(), SEARCH_SHARED_SCHEMA)
+        try:
+            made = dict(con.execute('SELECT key, made FROM results'))
+            keys = {w: self._shared_key([w], limit) for w in words}
+            todo = sorted(
+                (w for w in words if time.time() - made.get(keys[w], 0) > fresh), key=lambda w: made.get(keys[w], 0)
+            )
+            t0, n = time.time(), 0
+            for w in todo:
+                if time.time() - t0 > budget:
+                    break
+                term = self._terms([w])[0]
+                # upto first: a paper added meanwhile is in both, and _shared keeps it once
+                upto = self.con.execute('SELECT COALESCE(MAX(n), 0) FROM papers').fetchone()[0]
+                nrow, avgdl = self._fts_stats()
+                nhit = self.con.execute('SELECT count(*) FROM papers_fts WHERE papers_fts MATCH ?', (term,)).fetchone()[
+                    0
+                ]
+                rows = self._run(term, limit)
+                scores = np.array([r[1] for r in rows], dtype=np.float64).tobytes()
+                with con:
+                    con.execute(
+                        'INSERT OR REPLACE INTO results (key, made, upto, nrow, avgdl, nhit, pids, scores) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                        (keys[w], time.time(), upto, nrow, avgdl, nhit, '\n'.join(r[0] for r in rows), scores),
+                    )
+                n += 1
+            with con:  # words no longer asked for
+                con.execute('DELETE FROM results WHERE made < ?', (time.time() - SEARCH_SHARED_TTL,))
+            return n
+        finally:
+            con.close()
+
     def _search(self, words, limit):
         """search() without its cache, for the query's words (stopwords left out)"""
-        terms = [f'"{w}"*' if len(w) >= 3 else f'"{w}"' for w in words]
-        bm25 = 'bm25(papers_fts, %s)' % ', '.join(str(w) for w in SEARCH_WEIGHTS)
-
-        def run(match, n):
-            # rank inside the index and join only the best: joining every match costs as much again
-            return self.con.execute(
-                f"SELECT p.id, s FROM (SELECT rowid AS r, -{bm25} AS s FROM papers_fts "
-                f"WHERE papers_fts MATCH ? ORDER BY {bm25} LIMIT ?) JOIN papers p ON p.n = r ORDER BY s DESC",
-                (match, n),
-            ).fetchall()
+        terms = self._terms(words)
+        run = self._run
 
         rows = run(' AND '.join(terms), limit)
         # the fallback ORs only the rarer words: bm25 costs time per matching paper, and "learning" alone

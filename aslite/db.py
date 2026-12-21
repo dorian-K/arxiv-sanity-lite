@@ -523,6 +523,14 @@ CREATE TABLE IF NOT EXISTS digests (
     days INTEGER NOT NULL,
     sections TEXT NOT NULL
 ) WITHOUT ROWID;
+-- every digest made, so the link in a mail opens the papers that mail had (digests holds the latest)
+CREATE TABLE IF NOT EXISTS past_digests (
+    user TEXT NOT NULL,
+    time REAL NOT NULL,
+    days INTEGER NOT NULL,
+    sections TEXT NOT NULL,
+    PRIMARY KEY (user, time)
+) WITHOUT ROWID;
 -- papers the user has read (the "read" box on a card), for the "To read" tab
 CREATE TABLE IF NOT EXISTS reads (
     user TEXT NOT NULL,
@@ -633,6 +641,8 @@ def users_db():
                 for col, decl in new.items():
                     if col not in cols:
                         con.execute(f'ALTER TABLE {table} ADD COLUMN {col} {decl}')
+            # digests from before past_digests existed: the latest one of each user is kept there too
+            con.execute('INSERT OR IGNORE INTO past_digests SELECT user, time, days, sections FROM digests')
             con.execute('COMMIT')
         except BaseException:
             if con.in_transaction:
@@ -798,6 +808,7 @@ def delete_user(name):
             for table, col in (
                 ('tags', 'user'),
                 ('digests', 'user'),
+                ('past_digests', 'user'),
                 ('digest_sizes', 'user'),
                 ('fetches', 'user'),
                 ('reads', 'user'),
@@ -1507,15 +1518,31 @@ def set_digest_size(user, tag, n):
 
 
 def save_digest(user, sections, days):
-    _run(
-        'INSERT OR REPLACE INTO digests (user, time, days, sections) VALUES (?, ?, ?, ?)',
-        (user, time.time(), days, json.dumps(sections)),
-    )
+    """stores the user's new digest (the latest, and kept with the earlier ones); returns its time"""
+    t = time.time()
+    row = (user, t, days, json.dumps(sections))
+    con = users_db()
+    try:
+        with con:
+            con.execute('INSERT OR REPLACE INTO digests (user, time, days, sections) VALUES (?, ?, ?, ?)', row)
+            con.execute('INSERT OR REPLACE INTO past_digests (user, time, days, sections) VALUES (?, ?, ?, ?)', row)
+    finally:
+        con.close()
+    return t
 
 
-def get_digest(user):
-    """{'time', 'days', 'sections'} of the user's latest digest, or None"""
-    r = _query('SELECT time, days, sections FROM digests WHERE user = ?', (user,))
+def get_digest(user, at=None):
+    """
+    {'time', 'days', 'sections'} of the user's latest digest, or None; at: the one made in that second
+    (int(time), what a mail's link names), None if there is none
+    """
+    if at is None:
+        r = _query('SELECT time, days, sections FROM digests WHERE user = ?', (user,))
+    else:
+        r = _query(
+            'SELECT time, days, sections FROM past_digests WHERE user = ? AND time >= ? AND time < ? ORDER BY time',
+            (user, at, at + 1),
+        )
     return {'time': r[0][0], 'days': r[0][1], 'sections': json.loads(r[0][2])} if r else None
 
 

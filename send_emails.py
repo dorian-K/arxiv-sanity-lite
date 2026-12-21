@@ -160,12 +160,15 @@ def unsubscribe_url(user):
 AI_LABELS = (('problem', 'Problem'), ('approach', 'Approach'), ('result', 'Result'), ('caveat', 'Caveat'))
 
 
-def render(user, sections, papers, days, ais=None):
-    """(subject, plain text, html) of one digest email; ais: {pid: AI summary}, shown instead of the abstract"""
+def render(user, sections, papers, days, ais=None, made=None):
+    """
+    (subject, plain text, html) of one digest email; ais: {pid: AI summary}, shown instead of the abstract;
+    made: the stored digest's time, so the mail's link opens that one even after newer ones (/digest?at=)
+    """
     ais = ais or {}
     n = sum(len(s['papers']) for s in sections)
     subject = f"{n} new papers for you, {time.strftime('%b %d')}"
-    digest_url = f'{PUBLIC_URL}/digest'
+    digest_url = f'{PUBLIC_URL}/digest' + (f'?at={int(made)}' if made else '')
     settings_url = f'{PUBLIC_URL}/profile#digest-sizes'
     unsub = unsubscribe_url(user)
     e = html.escape
@@ -304,14 +307,14 @@ def main(args, started=None):
         try:
             d = db.get_digest(user)
             if args.if_due and summary.enabled() and prepared(d, started):
-                sections, days = d['sections'], d['days']  # made ahead, so its papers have their summaries
+                # made ahead, so its papers have their summaries
+                sections, days, made = d['sections'], d['days'], d['time']
             else:
                 days = args.time_delta or db.get_digest_days(user)
                 sections = digest.compute_for(
                     user, features, times, days, args.per_tag, feats=args.feats, model=args.model
                 )
-                if sections:
-                    db.save_digest(user, sections, days)
+                made = db.save_digest(user, sections, days) if sections else None
         except Exception as e:  # one user's broken digest must not stop everyone else's
             print(f"failed to make the digest of {user}: {type(e).__name__}: {e}")
             num_failed += 1
@@ -319,11 +322,11 @@ def main(args, started=None):
         if not sections:
             print(f"skipping {user}: no recommendations (no tags, or nothing new)")
             continue
-        todo.append((user, email, sections, days))
-    ais = ensure_summaries(list(dict.fromkeys(p for _, _, ss, _ in todo for s in ss for p, _ in s['papers'])))
+        todo.append((user, email, sections, days, made))
+    ais = ensure_summaries(list(dict.fromkeys(p for _, _, ss, _, _ in todo for s in ss for p, _ in s['papers'])))
 
     num_sent = 0
-    for user, email, sections, days in todo:
+    for user, email, sections, days, made in todo:
         try:
             papers = pdb.get_many(p for s in sections for p, _ in s['papers'])
             # a paper can be gone since the digest was prepared (merged into its arXiv twin by compute.py)
@@ -332,7 +335,7 @@ def main(args, started=None):
             if not sections:
                 print(f"skipping {user}: none of the digest's papers are left")
                 continue
-            subject, text, body = render(user, sections, papers, days, ais)
+            subject, text, body = render(user, sections, papers, days, ais, made)
             if args.save:
                 with open(args.save, 'w') as f:
                     f.write(body)

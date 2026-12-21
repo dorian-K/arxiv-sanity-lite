@@ -291,6 +291,10 @@ input:focus, select:focus, .btn:focus-visible, .iconbtn:focus-visible {
     color: var(--neg);
     background: var(--neg-soft);
 }
+.chip-seen {
+    color: var(--muted);
+    background: var(--surface-2);
+}
 .chip-removable { padding-right: 4px; }
 .chip-removable .chip-x { padding: 0 4px; font-size: 16px; }
 
@@ -381,6 +385,10 @@ input:focus, select:focus, .btn:focus-visible, .iconbtn:focus-visible {
 .rel_utag_neg { color: var(--muted); }
 .rel_utag_add.on { background: var(--tag-soft); border-color: var(--tag); }
 .rel_utag_neg.on { color: var(--neg); background: var(--neg-soft); border-color: var(--neg); }
+.rel_utag_seen { color: var(--muted); }
+.rel_utag_seen.on { background: var(--surface-2); border-color: var(--muted); }
+.vote-score { font-size: 0.85em; opacity: 0.7; font-variant-numeric: tabular-nums; }
+.digest-old { font-size: 13px; }
 .tag-picker {
     margin-top: 10px;
     padding: 10px 12px;

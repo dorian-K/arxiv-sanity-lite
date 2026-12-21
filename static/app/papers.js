@@ -36,31 +36,43 @@ const NTag = ({ tag, onUndo }) => html`
         <button class="chip-x" title="undo" aria-label=${'undo not for ' + tag} onClick=${onUndo}>×</button>
     </span>`;
 
-// picks the tag for "save" / "not for this tag": the user's tags as one-tap chips, or a new name
+// a tag the paper was marked neutral for (seen, no opinion): x undoes that
+const STag = ({ tag, onUndo }) => html`
+    <span class="chip chip-seen chip-removable" title=${'neutral for ' + tag + ": the tag's model isn't trained on it, and it won't come back in a digest"}>
+        <span>😐 ${tag}</span>
+        <button class="chip-x" title="undo" aria-label=${'undo neutral for ' + tag} onClick=${onUndo}>×</button>
+    </span>`;
+
+// picks the tag for "save" / "not for this tag" / "neutral": the user's tags as one-tap chips, or a new name
+// (not for neutral: a tag made of one paper nobody has an opinion on would be empty)
 const TagPicker = ({ mode, tags, onPick, onCancel }) => {
     const [value, setValue] = useState('');
     const input = useRef(null);
-    useEffect(() => { if (tags.length === 0) input.current.focus(); }, []);
+    useEffect(() => { if (tags.length === 0 && input.current) input.current.focus(); }, []);
     const submit = e => {
         e.preventDefault();
         const tag = value.trim();
         if (tag) onPick(tag);
     };
     const save = mode === 'add';
+    const label = save ? 'Save to'
+        : mode === 'seen' ? "Neutral for which tag? (seen, no opinion: that tag's model isn't trained on it, and it won't come back in a digest)"
+        : 'Not for which tag? (only that tag learns from it)';
     return html`
         <div class=${'tag-picker tag-picker-' + mode}>
-            <div class="tag-picker-label">${save ? 'Save to' : 'Not for which tag? (only that tag learns from it)'}</div>
+            <div class="tag-picker-label">${label}</div>
             ${tags.length ? html`
             <div class="tag-picker-tags">
                 ${tags.map(t => html`<button key=${t} class="chip chip-pick" onClick=${() => onPick(t)}>${t}</button>`)}
-            </div>` : null}
+            </div>` : mode === 'seen' ? html`<p class="muted">It is neutral for all your tags already, or you have none yet.</p>` : null}
+            ${mode === 'seen' ? html`<button type="button" class="btn btn-small" onClick=${onCancel}>Cancel</button>` : html`
             <form class="tag-picker-new" onSubmit=${submit}>
                 <input ref=${input} value=${value} onInput=${e => setValue(e.target.value)}
                        onKeyDown=${e => e.key === 'Escape' && onCancel()} maxLength="100"
                        placeholder=${tags.length ? 'or a new tag…' : 'name a tag, e.g. diffusion'} aria-label="new tag" />
                 <button type="submit" class="btn btn-small btn-primary" disabled=${!value.trim()}>${save ? 'Save' : 'OK'}</button>
                 <button type="button" class="btn btn-small" onClick=${onCancel}>Cancel</button>
-            </form>
+            </form>`}
         </div>`;
 };
 
@@ -270,11 +282,15 @@ export function setAboutDefault(tab) {
 
 // one-click votes for a given tag (the digest page): like, neutral (seen, no opinion: hidden
 // from later digests, not used for training) or downvote. one state per paper and tag,
-// clicking the active one undoes it
+// clicking the active one undoes it. score: what the tag's model gets from it (rank.py: a like is a
+// positive example, a downvote a negative one weighing more than an unrated paper, neutral isn't trained on)
 const VOTES = [
-    { key: 'like', label: '👍 Like', on: '👍 Liked', add: '/add/', sub: '/sub/' },
-    { key: 'seen', label: '😐 Neutral', on: '😐 Neutral', add: '/seen/', sub: '/unseen/' },
-    { key: 'down', label: '👎 Not for this tag', on: '👎 Not for this tag', add: '/addneg/', sub: '/subneg/' },
+    { key: 'like', label: '👍 Like', on: '👍 Liked', add: '/add/', sub: '/sub/', score: '+1',
+      why: "+1 for the tag's model: it learns to rank papers like this higher, and the paper is saved to the tag" },
+    { key: 'seen', label: '😐 Neutral', on: '😐 Neutral', add: '/seen/', sub: '/unseen/', score: '0',
+      why: "0 for the tag's model: it isn't trained on this paper; it just won't come back in a digest" },
+    { key: 'down', label: '👎 Not for this tag', on: '👎 Not for this tag', add: '/addneg/', sub: '/subneg/', score: '−1',
+      why: "−1 for the tag's model: it learns to rank papers like this lower (weighing more than a paper you never rated)" },
 ];
 const QuickVote = ({ pid, tag, state, onChange, compact }) => {
     const enc = pid + '/' + encodeURIComponent(tag);
@@ -287,9 +303,9 @@ const QuickVote = ({ pid, tag, state, onChange, compact }) => {
             ${compact ? null : html`<span class="quickvote-tag">${tag}:</span>`}
             ${VOTES.map(v => html`
             <button key=${v.key} class=${'btn btn-small vote-' + v.key + (state === v.key ? ' on' : '')}
-                    aria-pressed=${state === v.key} title=${compact ? v.label.slice(3) : undefined}
-                    aria-label=${compact ? v.label.slice(3) : undefined}
-                    onClick=${() => click(v)}>${compact ? v.label.slice(0, 2) : state === v.key ? v.on : v.label}</button>`)}
+                    aria-pressed=${state === v.key} title=${(compact ? v.label.slice(3) + ': ' : '') + v.why}
+                    aria-label=${compact ? v.label.slice(3) + ' (' + v.score + ')' : undefined}
+                    onClick=${() => click(v)}>${compact ? v.label.slice(0, 2) : state === v.key ? v.on : v.label}${compact ? null : html` <span class="vote-score">(${v.score})</span>`}</button>`)}
         </div>`;
 };
 
@@ -365,10 +381,13 @@ export const Paper = ({ paper: p, quickTag, tagFit }) => {
     };
     // mirror the server: saving and "not for" one tag exclude each other
     const save = tag => change('/add/' + enc(tag), () => {
-        setUtags(u => withTag(u, tag)); setNtags(n => without(n, tag)); setPicker(null);
+        setUtags(u => withTag(u, tag)); setNtags(n => without(n, tag)); setStags(x => without(x, tag)); setPicker(null);
     });
     const notFor = tag => change('/addneg/' + enc(tag), () => {
-        setNtags(n => withTag(n, tag)); setUtags(u => without(u, tag)); setPicker(null);
+        setNtags(n => withTag(n, tag)); setUtags(u => without(u, tag)); setStags(x => without(x, tag)); setPicker(null);
+    });
+    const neutral = tag => change('/seen/' + enc(tag), () => {  // replaces a like or "not for" of that tag, as on the server
+        setStags(x => withTag(x, tag)); setUtags(u => without(u, tag)); setNtags(n => without(n, tag)); setPicker(null);
     });
     // shown at once, undone if the server says no
     const toggleRead = () => {
@@ -388,10 +407,11 @@ export const Paper = ({ paper: p, quickTag, tagFit }) => {
             <input type="checkbox" disabled /> read${readHint ? html` <span class="rel_read_hint">👍 it first</span>` : null}</label>` : null;
     const unsave = tag => change('/sub/' + enc(tag), () => setUtags(u => without(u, tag)));
     const undoNeg = tag => change('/subneg/' + enc(tag), () => setNtags(n => without(n, tag)));
+    const undoSeen = tag => change('/unseen/' + enc(tag), () => setStags(x => without(x, tag)));
     const toggle = mode => setPicker(x => (x === mode ? null : mode));
     // offer the tags this paper isn't in yet; new tags typed here join the list for the next paper
     // (on a tag's own page, that tag has its 👍 / 👎 buttons: the pickers are for the others)
-    const pickable = page.userTags.filter(t => t !== quickTag && !(picker === 'add' ? utags : ntags).includes(t));
+    const pickable = page.userTags.filter(t => t !== quickTag && !(picker === 'add' ? utags : picker === 'seen' ? stags : ntags).includes(t));
     const ho = heldout.use();
     const fit = ho.tag && utags.includes(ho.tag) ? ho.ranks[p.id] : undefined;
     const long = p.summary.length > 360;
@@ -459,11 +479,14 @@ export const Paper = ({ paper: p, quickTag, tagFit }) => {
                     title="save it to one of your tags, or a new one">${quickTag ? '+ Save to another tag' : '+ Save to…'}</button>
             <button class=${'btn btn-small rel_utag_neg' + (picker === 'neg' ? ' on' : '')} onClick=${() => toggle('neg')}
                     title="not what one of your tags is about: that tag learns from it, the others don't">✗ Not for…</button>
+            <button class=${'btn btn-small rel_utag_seen' + (picker === 'seen' ? ' on' : '')} onClick=${() => toggle('seen')}
+                    title="seen it, no opinion for one of your tags: that tag's model isn't trained on it, and it won't come back in its digest">😐 Neutral…</button>
             ${utags.filter(t => t !== quickTag).map(t => html`<${UTag} key=${'u' + t} tag=${t} onRemove=${() => unsave(t)} />`)}
             ${ntags.filter(t => t !== quickTag).map(t => html`<${NTag} key=${'n' + t} tag=${t} onUndo=${() => undoNeg(t)} />`)}
+            ${stags.filter(t => t !== quickTag).map(t => html`<${STag} key=${'s' + t} tag=${t} onUndo=${() => undoSeen(t)} />`)}
         </div>` : null}
         ${picker ? html`<${TagPicker} mode=${picker} tags=${pickable}
-            onPick=${t => { madeTags.add(t); if (!page.userTags.includes(t)) page.userTags.push(t); (picker === 'add' ? save : notFor)(t); }}
+            onPick=${t => { madeTags.add(t); if (!page.userTags.includes(t)) page.userTags.push(t); (picker === 'add' ? save : picker === 'seen' ? neutral : notFor)(t); }}
             onCancel=${() => setPicker(null)} />` : null}
         ${hasAi ? html`<${AboutTabs} ai=${ai} tab=${tab} setTab=${pickTab} />` : null}
         ${askDefault && tab !== aboutTab ? html`<div class="rel_tabhint" role="note">
@@ -628,6 +651,7 @@ const DigestSection = ({ s, open, onToggle }) => {
         setState('loading');
         const q = new URLSearchParams({ tag: s.tag, skip: extra.map(p => p.id).join(',') });
         if (page.viewing) q.set('u', page.owner);
+        if (page.digestAt) q.set('at', page.digestAt);  // an older digest: more of its days
         api('/digest/more?' + q).then(res => {
             setExtra(x => x.concat(res.papers));
             setState(res.more ? 'idle' : 'done');

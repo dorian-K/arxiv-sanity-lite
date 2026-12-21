@@ -77,7 +77,9 @@ def test_emails_and_unsubscribe(features, corpus, monkeypatch, tmp_path):
     assert code == 0, stdout
     assert 'composed digest for alice' in stdout
     body = out.read_text()
-    assert 'https://sanity.example.org/digest' in body and '/unsubscribe?token=' in body
+    assert '/unsubscribe?token=' in body
+    # the button opens this mail's digest, even once newer ones exist
+    assert f"https://sanity.example.org/digest?at={int(db.get_digest('alice')['time'])}" in body
     assert 'https://sanity.example.org/profile#digest-sizes' in body  # where to change the papers per tag
     assert db.get_digest('alice')['sections'][0]['tag'] == 'cv'  # stored for the page
 
@@ -198,6 +200,54 @@ def test_a_crashed_send_mails_nobody_twice(features, corpus, monkeypatch):
     assert db.export_user('alice')['latest_digest_mailed_at'] is not None
 
 
+def test_a_mails_link_shows_that_digest(client, corpus, monkeypatch):
+    import types
+
+    from conftest import login
+
+    v = vision(corpus)
+    login(client)
+    for p in v[:4]:
+        client.post(f'/add/{p}/cv')
+    # a digest made nine days ago (only its stored time is moved back), then today's
+    monkeypatch.setattr(db, 'time', types.SimpleNamespace(time=lambda: time.time() - 9 * 86400))
+    client.post('/digest')
+    monkeypatch.setattr(db, 'time', time)
+    old = db.get_digest('alice')
+    at = int(old['time'])
+    client.post(f"/seen/{old['sections'][0]['papers'][0][0]}/cv")
+    client.post('/digest')
+    assert db.get_digest('alice')['sections'] != old['sections']
+    page = client.get(f'/ui/digest?at={at}').get_json()
+    assert [p['id'] for p in page['sections'][0]['papers']] == [p for p, _ in old['sections'][0]['papers']]
+    assert page['newer_digest'] and page['digest_at'] == at  # the page says it is outdated
+    latest = client.get('/ui/digest').get_json()
+    assert not latest['newer_digest'] and latest['digest_at'] > at
+    gone = client.get('/ui/digest?at=12345').get_json()
+    assert gone['digest_missing'] and gone['digest_at'] == latest['digest_at']  # the latest instead
+    assert client.get(f'/digest/more?tag=cv&at={at}').status_code == 200
+
+
+def test_old_digests_table_keeps_the_latest(tmp_path, monkeypatch):
+    import json
+    import sqlite3
+
+    path = str(tmp_path / 'old_users.sqlite')
+    con = sqlite3.connect(path)
+    con.execute("CREATE TABLE users (name TEXT PRIMARY KEY, pw_hash TEXT, email TEXT NOT NULL DEFAULT '')")
+    con.execute(
+        'CREATE TABLE digests (user TEXT PRIMARY KEY, time REAL NOT NULL, days INTEGER NOT NULL, '
+        'sections TEXT NOT NULL) WITHOUT ROWID'
+    )
+    con.execute('INSERT INTO digests VALUES (?, ?, ?, ?)', ('old', 1000.5, 7, json.dumps([{'tag': 't', 'papers': []}])))
+    con.commit()
+    con.close()
+    monkeypatch.setattr(db, 'USERS_DB_FILE', path)
+    assert db.get_digest('old', 1000)['days'] == 7  # an old mail's digest is found by its time too
+    db.delete_user('old')
+    assert db.get_digest('old', 1000) is None
+
+
 def test_old_users_table_gets_digest_sent(tmp_path, monkeypatch):
     import sqlite3
 
@@ -230,6 +280,11 @@ def test_neutral_hides_without_training(client, corpus):
     client.post(f'/add/{first}/cv')  # liking replaces neutral
     assert db.get_tags('alice', neg=db.SEEN) == {}
     assert client.post(f'/unseen/{first}/cv').data.startswith(b"paper")
+    client.post(f'/addneg/{first}/cv')
+    client.post(f'/seen/{first}/cv')  # neutral replaces "not for" too (the card's "Neutral…" on any paper)
+    assert db.get_tags('alice', neg=True) == {} and db.get_tags('alice', neg=db.SEEN) == {'cv': {first}}
+    card = client.get(f'/ui/list?q={first}').get_json()['papers']
+    assert any(p['id'] == first and p['stags'] == ['cv'] for p in card)
 
 
 def test_double_opt_in(client, corpus, monkeypatch):

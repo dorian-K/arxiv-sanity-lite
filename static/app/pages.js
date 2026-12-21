@@ -1,10 +1,24 @@
 // the digest, one paper's words, the stats and the text pages (about, privacy, imprint)
-import { html, setShared, me, api, useData, location, canEdit, Err, useAction, LoadError, costly } from 'app/lib';
+import { html, setShared, me, api, useData, location, canEdit, Err, useAction, LoadError, costly, navigate } from 'app/lib';
 import { Page, ViewSwitch, DigestSections, WordList, ViewBanner, withMadeTags } from 'app/papers';
 import { MathText } from 'app/math';
 
 // -----------------------------------------------------------------------------
-// the digest: the user's latest one (what the email showed), with quick votes per tag
+// the digest: the user's latest one, or the one a mail linked to (?at=), with quick votes per tag
+
+// how long ago a digest was made: "3 days", "2 months"
+const age = t => {
+    const days = Math.max(0, Math.floor((Date.now() / 1000 - t) / 86400));
+    if (days < 1) return 'less than a day';
+    if (days < 60) return days + (days === 1 ? ' day' : ' days');
+    const months = Math.round(days / 30.4);
+    return months < 24 ? months + ' months' : Math.round(days / 365) + ' years';
+};
+const sameDigest = url => {  // the address without ?at=, kept as it is otherwise (?u=)
+    const q = new URLSearchParams(url.search);
+    q.delete('at');
+    return '/digest' + (q.toString() ? '?' + q : '');
+};
 
 export const DigestPage = () => {
     const url = location.use();
@@ -14,8 +28,11 @@ export const DigestPage = () => {
     if (!d) return error ? html`<${LoadError} error=${error} reload=${reload} />` : null;
     setShared(d, m);
     const editable = canEdit(m, d);
-    const page = { rank: 'digest', tags: '', viewing: d.viewing, owner: d.owner, canEdit: editable, userTags: withMadeTags(d.tags.map(t => t.name)) };
-    const make = () => run(() => api('/digest', {}), 'Making your digest… one model per tag, this takes a few seconds per tag.').then(r => r && reload());
+    const page = { rank: 'digest', tags: '', viewing: d.viewing, owner: d.owner, canEdit: editable, userTags: withMadeTags(d.tags.map(t => t.name)),
+        digestAt: d.newer_digest ? d.digest_at : null };
+    const latest = sameDigest(url);
+    const make = () => run(() => api('/digest', {}), 'Making your digest… one model per tag, this takes a few seconds per tag.')
+        .then(r => r && (url.search.includes('at=') ? navigate(latest, { replace: true }) : reload()));
     return html`
     <${Page.Provider} value=${page}>
         <${ViewBanner} info=${d} />
@@ -25,9 +42,13 @@ export const DigestPage = () => {
                 ${d.not_shared ? html`<p class="muted">Nothing to show here.</p>`
                 : !d.owner ? html`<p class="muted">Please <a href="/profile">log in</a> to see your digest.</p>` : html`
                 <${Err} msg=${state.error} />
+                ${d.newer_digest ? html`<p class="notice digest-old" role="note"
+                        title=${'the digest this link was made for, from ' + new Date(d.digest_made * 1000).toLocaleDateString() + '; newer ones have been made since'}>
+                    Outdated: this digest is ${age(d.digest_made)} old. <a href=${latest}>See the latest →</a></p>`
+                : d.digest_missing ? html`<p class="notice digest-old" role="note">That digest wasn't found, so this is your latest one.</p>` : null}
                 ${d.sections.length ? html`<p class="muted">
                     The best papers of the ${d.digest_days} days before ${d.digest_time} for each of your tags.
-                    👍 adds a paper to the tag and 👎 marks it as not what the tag is about; both shape next week's list. 😐 just means "seen": the paper won't come back, but the tag learns nothing from it.
+                    👍 (+1 for the tag's model) adds a paper to the tag and 👎 (−1) marks it as not what the tag is about; both shape next week's list. 😐 (0) just means "seen": the paper won't come back, but the tag learns nothing from it.
                     Click a tag's name to collapse it.
                 </p>` : d.digest_time ? html`<p class="muted">Nothing new for your tags in the ${d.digest_days} days before ${d.digest_time}.</p>`
                 : html`<p class="muted">

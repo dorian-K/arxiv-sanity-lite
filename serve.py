@@ -3127,6 +3127,7 @@ def seen(pid=None, tag=None):
     if pid not in get_papers():
         return "error, unknown paper %s" % (pid,)
     db.tag_paper(g.user, pid, tag, neg=db.SEEN)
+    prefit_later(g.user, tag, 'all')  # it replaces a like or downvote of the tag, if there was one
     return "ok"
 
 
@@ -3439,15 +3440,27 @@ def make_digest():
 
 @app.route('/ui/digest')
 def ui_digest():
-    """the user's latest digest (what the email showed), with thumbs up/down per tag"""
+    """
+    the user's latest digest, with thumbs up/down per tag; at=<int time>: the one a mail linked to, with
+    whether a newer one exists (the page says it is outdated) or it is gone (the latest is shown)
+    """
     context = page_info()
     context.update(sections=[], digest_time='', digest_days=db.get_digest_days(g.owner) if g.owner else db.DIGEST_DAYS)
     context['tags'] = [{'name': t} for t in get_tags()]  # suggestions in the tag editor
     if g.owner is None:
         return context
 
-    d = db.get_digest(g.owner)
+    latest = db.get_digest(g.owner)
+    at = request.args.get('at', type=int)
+    d = db.get_digest(g.owner, at) if at is not None else latest
+    if d is None and at is not None:
+        d, context['digest_missing'] = latest, True
     if d:
+        context.update(
+            digest_at=int(d['time']),
+            digest_made=d['time'],
+            newer_digest=bool(latest and latest['time'] > d['time']),
+        )
         found = get_papers().get_many(p for s in d['sections'] for p, _ in s['papers'])
         prefetch_reviews(found)
         ais = summaries_info(list(found))  # one lookup for the page, not one per card
@@ -3478,7 +3491,8 @@ def digest_more():
     skip (loaded before), not rated ones. the tag's model is the Recommended page's, so usually cached
     """
     tag = request.args.get('tag', '')
-    d = db.get_digest(g.owner) if g.owner else None
+    at = request.args.get('at', type=int)  # the digest the page shows, if not the latest
+    d = (db.get_digest(g.owner, at) if at is not None else db.get_digest(g.owner)) if g.owner else None
     if d is None or tag not in get_tags():
         return {'error': 'no such tag in your digest'}, 404
     if not features_exist():

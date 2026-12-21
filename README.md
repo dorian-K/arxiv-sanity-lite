@@ -68,7 +68,7 @@ EU law (GDPR, ePrivacy, German imprint duty) is handled in code: double opt-in, 
 - **Offline:** a service worker and Cache Storage. Read papers' PDFs are shrunk to ~200 kB in the browser.
 - **Stack:** Flask and SQLite; the frontend is Preact and htm as plain ES modules, no build step.
 
-More details on every part are in [CLAUDE.md](CLAUDE.md).
+More details on every part are in [docs/architecture.md](docs/architecture.md).
 
 ## Does it rank better?
 

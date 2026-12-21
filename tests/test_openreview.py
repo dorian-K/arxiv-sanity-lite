@@ -154,3 +154,22 @@ def test_recent_venues_are_read_again_after_leaving_the_active_list(tmp_path):
     ]
     con.executemany('INSERT INTO venues VALUES (?, ?, ?, ?, ?)', rows)
     assert [agent.due(con, r[0], set()) for r in rows] == [True, False, True, False]
+
+
+def test_a_hidden_note_does_not_end_a_venues_pages(tmp_path, monkeypatch):
+    """a full page with one confidential note in it is not the last (ICML 2026 stopped at 999 of 1000)"""
+    import openreview_agent as agent
+
+    pub = ['everyone']
+    notes = [{'id': f'N{i}', 'readers': pub if i != 1 else ['ICML/Reviewers'], 'content': {}} for i in range(5)]
+
+    def get(url, params=None, **kw):
+        if url.endswith('/groups'):
+            return {'groups': [{'content': {}}]}
+        return {'notes': notes[params['offset'] : params['offset'] + params['limit']]}
+
+    monkeypatch.setattr(agent, 'get', get)
+    monkeypatch.setattr(agent, 'PAGE', 2)
+    con = agent.connect(str(tmp_path))
+    assert agent.sync_venue(con, 'ICML.cc/2026/Conference') == (4, 0)
+    assert {r[0] for r in con.execute('SELECT id FROM notes')} == {'N0', 'N2', 'N3', 'N4'}

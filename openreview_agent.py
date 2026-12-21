@@ -136,18 +136,14 @@ def sync_venue(con, vid, dry_run=False):
     inv = info.get('submission_id') or f"{vid}/-/{info.get('submission_name') or 'Submission'}"
     n = still_open = 0
     for offset in range(0, 10**6, PAGE):
-        notes = [
-            trim(x)
-            for x in get(
-                API[0] + '/notes', {'invitation': inv, 'details': 'replies', 'offset': offset, 'limit': PAGE}
-            ).get('notes')
-            or []
-            if public(x)
-        ]
+        page = get(API[0] + '/notes', {'invitation': inv, 'details': 'replies', 'offset': offset, 'limit': PAGE})
+        got = page.get('notes') or []
+        notes = [trim(x) for x in got if public(x)]
         n += len(notes)
         still_open += sum(
-            ((x.get('content') or {}).get('venueid') or {}).get('value') == info.get('submission_venue_id')
+            ((x.get('content') or {}).get('venueid') or {}).get('value') == info['submission_venue_id']
             for x in notes
+            if info.get('submission_venue_id')  # a venue that doesn't say: none counts as open
         )
         if dry_run:
             print(f'{vid}: page at {offset}, {len(notes)} public', flush=True)
@@ -158,7 +154,7 @@ def sync_venue(con, vid, dry_run=False):
                     [(x['id'], vid, time.time(), json.dumps(x)) for x in notes],
                 )
             serve_wanted(con)
-        if len(notes) < PAGE:
+        if len(got) < PAGE:  # the page as given: one hidden note in it is no end (ICML 2026 stopped at 999)
             break
     if not dry_run:
         with con:

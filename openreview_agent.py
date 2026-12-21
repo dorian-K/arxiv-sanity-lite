@@ -174,7 +174,10 @@ def due(con, vid, active):
     if row is None:
         return True
     t, n, still_open = row
-    kind = 'past' if vid not in active else 'open' if still_open else 'done' if n else 'hidden'
+    # this or last year's venues count as running even off the active list: many show their papers and
+    # reviews only after the decisions, when they have left it (ICML 2026, read hidden, waited a year)
+    recent = max(re.findall(r'(?:19|20)\d\d', vid) or ['0']) >= str(time.gmtime().tm_year - 1)
+    kind = 'past' if vid not in active and not recent else 'open' if still_open else 'done' if n else 'hidden'
     return time.time() - t >= DUE[kind]
 
 

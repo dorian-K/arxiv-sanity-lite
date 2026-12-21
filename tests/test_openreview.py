@@ -134,3 +134,23 @@ def test_agent_and_ingest(corpus, monkeypatch):
         rdb.move_paper('2601.99999', b['_id'])
         got = rdb.reviews_of(['2601.99999', b['_id']])
     assert '2601.99999' not in got and {s['id'] for s in got[b['_id']]['matches']} == {'Sub0000002', 'Sub0000003'}
+
+
+def test_recent_venues_are_read_again_after_leaving_the_active_list(tmp_path):
+    """a venue read while its papers were hidden (ICML 2026 before its decisions) is read again within a
+    week even once it has left the active list; old venues stay at once a year"""
+    import time
+
+    import openreview_agent as agent
+
+    con = agent.connect(str(tmp_path))
+    year = time.gmtime().tm_year
+    now = time.time()
+    rows = [
+        (f'ICML.cc/{year}/Conference', now - 8 * 86400, None, 0, 0),  # hidden then: weekly
+        (f'ICLR.cc/{year - 1}/Conference', now - 8 * 86400, None, 500, 0),  # read: monthly
+        (f'ICLR.cc/{year - 1}/Workshop', now - 31 * 86400, None, 50, 0),
+        ('ICLR.cc/2019/Conference', now - 200 * 86400, None, 0, 0),  # old: yearly
+    ]
+    con.executemany('INSERT INTO venues VALUES (?, ?, ?, ?, ?)', rows)
+    assert [agent.due(con, r[0], set()) for r in rows] == [True, False, True, False]

@@ -676,7 +676,20 @@ def prefetch_reviews(pids):
     except Exception as e:
         print("reviews: %s" % (e,))
         return
-    g.setdefault('_reviews', {}).update({p: found.get(p) for p in pids})
+    g.setdefault('_reviews', {}).update({p: _review_order(found.get(p)) for p in pids})
+
+
+def _review_order(info):
+    """
+    a paper's OpenReview submissions, the one the card leads with first: a paper is often on OpenReview
+    several times (a workshop, a resubmission, another venue) and only one may have public reviews (user:
+    MoshiRAG led with a version without any), so the one with ratings, then accepted, then under review, then
+    the newest. the others follow on the card, each with its own ratings
+    """
+    if not info or not info.get('matches'):
+        return info
+    rank = lambda s: (bool(s.get('ratings')), s.get('status') == 'accepted', s.get('status') == 'review', s.get('t', 0))  # noqa: E731
+    return {**info, 'matches': sorted(info['matches'], key=rank, reverse=True)}
 
 
 def review_info(pid):
@@ -685,7 +698,7 @@ def review_info(pid):
     if known and pid in known:
         return known[pid]
     try:
-        return _refs_db().reviews_of([pid]).get(pid)
+        return _review_order(_refs_db().reviews_of([pid]).get(pid))
     except Exception as e:  # refs.sqlite trouble: nothing shown, but never a broken page
         print("review of %s: %s" % (pid, e))
         return None

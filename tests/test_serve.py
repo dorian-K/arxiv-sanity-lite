@@ -1333,6 +1333,15 @@ def test_openreview_on_cards(client, corpus):
         rdb.put_reviews({pid: [sub]})
     cards = [c for c in client.get('/ui/list?rank=pid&pid=' + pid).get_json()['papers'] if c['id'] == pid]
     assert cards and cards[0]['review']['matches'] == [sub]
+    # the same paper on OpenReview three times, only one with public reviews: the card leads with that one
+    bare = [
+        {'id': f'Sub000000{i}', 'venue': 'ICML 2026 Workshop', 'status': 'accepted', 'ratings': [], 't': 10 + i}
+        for i in (2, 3)
+    ]
+    with db.get_refs_db() as rdb:
+        rdb.put_reviews({pid: bare})
+    card = [c for c in client.get('/ui/list?rank=pid&pid=' + pid).get_json()['papers'] if c['id'] == pid][0]
+    assert [m['id'] for m in card['review']['matches']] == ['Sub0000001', 'Sub0000003', 'Sub0000002']
     assert sources.review_status('Submitted to ICLR 2025', 'ICLR.cc/2025/Conference/Rejected_Submission') == 'rejected'
     assert sources.review_status('ICLR 2025 Poster', 'ICLR.cc/2025/Conference') == 'accepted'
     assert sources.review_status('Under review for TMLR', 'TMLR/Submitted') == 'review'

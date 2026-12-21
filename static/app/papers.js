@@ -325,7 +325,8 @@ const ShareLink = ({ p }) => {
         ${done || (SHARES ? 'share' : 'copy link')}</button>`;
 };
 
-// where the paper stands on OpenReview (openreview_ingest.py): one line, the latest submission, older ones after it
+// where the paper stands on OpenReview (openreview_ingest.py): one line, the submission with reviews first (serve.py
+// _review_order), the paper's other submissions after it with their own ratings
 const REVIEW_STATUS = { review: 'Under review at', accepted: 'Accepted at', rejected: 'Rejected at', withdrawn: 'Withdrawn from', 'desk rejected': 'Desk rejected at' };
 const avg = xs => (xs.reduce((a, b) => a + b, 0) / xs.length).toFixed(1);
 const checkedOn = r => new Date(r.t * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
@@ -337,7 +338,8 @@ const Review = ({ r }) => {
         ${s.ratings.length ? html` <span class="rel_ratings" title="the reviewers' ratings, as public on OpenReview (the venue's own scale; OpenReview, CC BY 4.0)">
             · ratings ${s.ratings.join(', ')} (avg ${avg(s.ratings)})</span>`
         : s.status === 'review' ? html` <span class="rel_ratings">· no reviews public yet</span>` : null}
-        ${older.map(o => html` <span class="rel_ratings">· earlier: <a href=${o.url}>${o.venue}</a> (${o.status})</span>`)}
+        ${older.map(o => html` <span class="rel_ratings">· also <a href=${o.url} title=${'on OpenReview: ' + (o.venue_full || o.venue) + (o.decision ? ' (' + o.decision + ')' : '')}>${o.venue}</a>
+            (${o.status}${o.ratings && o.ratings.length ? ', ratings ' + o.ratings.join(', ') : ''})</span>`)}
         </div>`;
 };
 export const Paper = ({ paper: p, quickTag, tagFit }) => {

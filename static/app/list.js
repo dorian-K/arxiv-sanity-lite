@@ -2,7 +2,7 @@
 // search, newest, similar to a paper), with the user's tags, the tabs of a tag and the
 // ranking's settings. every choice changes the address and fetches /ui/list with it
 import { matcher } from 'app/highlight';
-import { html, setShared, useState, useEffect, useRef, me, api, useData, load, navigate, location, tagRequest, canEdit, Err, useAction, prefetchOnHover, costly } from 'app/lib';
+import { html, setShared, useState, useEffect, useRef, me, api, useData, load, refetch, navigate, location, tagRequest, canEdit, Err, useAction, prefetchOnHover, costly } from 'app/lib';
 import { Page, PaperList, Skeleton, ViewSwitch, WordList, TagCheck, ViewBanner, tagUrl, FOR_YOU_DAYS, withMadeTags } from 'app/papers';
 
 // a page address -> the address of its data
@@ -306,6 +306,7 @@ const Search = ({ q, d }) => {
         L.entered++;
         L.shown = text.trim();
         go(target(text), true);
+        refetch(listPath(new URL(window.location.href))).catch(() => {}); // the address as navigate() made it; errors show on the page
     };
     const keys = MAC ? '⌘K' : 'Ctrl K';
     return html`

@@ -193,6 +193,15 @@ export function load(path) {
     return p;
 }
 
+// asked for anew, never from the data cache nor an answer still on its way (Enter in the search box
+// always sends a request: user). a page showing it takes the new answer
+export function refetch(path) {
+    cache.delete(path);
+    const p = load(path);
+    window.dispatchEvent(new CustomEvent('resanity-refetch', { detail: path }));
+    return p;
+}
+
 // a page's data from /ui/...: {data, error, loading, reload}. while the next address loads, the
 // page keeps showing the data it has (with the busy bar), so nothing flickers
 export function useData(path, busyMsg) {
@@ -221,6 +230,11 @@ export function useData(path, busyMsg) {
         });
         return () => { live = false; clearTimeout(slow); slowCopy.set(0); };
     }, [path, round]);
+    useEffect(() => {
+        const again = e => { if (e.detail === path) setRound(n => n + 1); }; // its load() is the refetch's
+        window.addEventListener('resanity-refetch', again);
+        return () => window.removeEventListener('resanity-refetch', again);
+    }, [path]);
     return {
         data: state.data,
         error: state.path === path ? state.error : null,

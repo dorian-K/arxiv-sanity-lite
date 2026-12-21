@@ -173,3 +173,37 @@ def test_a_hidden_note_does_not_end_a_venues_pages(tmp_path, monkeypatch):
     con = agent.connect(str(tmp_path))
     assert agent.sync_venue(con, 'ICML.cc/2026/Conference') == (4, 0)
     assert {r[0] for r in con.execute('SELECT id FROM notes')} == {'N0', 'N2', 'N3', 'N4'}
+
+
+def test_ingest_keeps_its_progress_and_skips_an_odd_note(corpus, monkeypatch):
+    """the store is matched in steps, each stored with its mark, and a note that fails is skipped (user: every
+    run had failed since a day, so MoshiRAG's ICML reviews, read hours before, never reached its card)"""
+    import openreview_ingest as ing
+    from aslite import db
+
+    pdb = db.PapersDB()
+    papers = [pdb.get_many([p])[p] for p in ('2601.00006', '2601.00007', '2601.00008')]
+    con = db.openreview_store()
+    t0 = max(db.openreview_marks()['notes'], con.execute('SELECT max(t) FROM notes').fetchone()[0] or 0) + 10
+    with con:
+        for i, p in enumerate(papers):
+            note = {'id': f'Odd{i:07d}', 'forum': f'Odd{i:07d}', 'readers': ['everyone'], 'cdate': 1790000000000,
+                    'content': {'title': {'value': p['title']}, 'venueid': {'value': 'ICML.cc/2026/Conference'}},
+                    'replies': []}  # fmt: skip
+            con.execute(
+                'INSERT INTO notes VALUES (?, ?, ?, ?)',
+                (note['id'], 'ICML.cc/2026/Conference', t0 + i, json.dumps(note)),
+            )
+    monkeypatch.setattr(ing, 'BATCH', 1)
+    real, marks = ing.o.paper, []
+    monkeypatch.setattr(ing.o, 'paper', lambda n, **k: 1 / 0 if n['id'] == 'Odd0000001' else real(n, **k))
+    keep = db.openreview_marks
+    monkeypatch.setattr(db, 'openreview_marks', lambda m=None: (m is not None and marks.append(m['notes'])) or keep(m))
+    n, matched = ing.ingest()
+    assert n == 3 and matched == 2
+    assert marks[:2] == [t0, t0 + 1] and keep()['notes'] == t0 + 2  # stored after each step
+    with db.get_refs_db() as rdb:
+        got = rdb.reviews_of([p['_id'] for p in papers])
+        assert sorted(got) == ['2601.00006', '2601.00008']
+        with rdb.con:
+            rdb.con.execute("DELETE FROM reviews WHERE pid IN ('2601.00006', '2601.00008')")

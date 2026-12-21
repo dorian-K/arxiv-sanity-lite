@@ -16,6 +16,9 @@ from aslite import db, sources
 from aslite.refs import SHORT_TITLE, Matcher, norm, same_paper, title_hash
 
 RECHECK = 7 * 86400  # s: papers this much older than the newest seen are looked at again (late arrivals)
+BATCH = 2000  # submissions per step: what was matched is stored and the mark moves on, so a run cut short
+# (a crash, a restart, a re-read of many venues) loses only its last step, never all of them (user: MoshiRAG's
+# ICML reviews were read but never shown, every run since had failed and started over from the same mark)
 o = sources.OPENREVIEW
 
 
@@ -30,27 +33,50 @@ def ingest():
     con = db.openreview_store()
     venues = {v: dict(json.loads(info or '{}'), id=v) for v, info in con.execute('SELECT id, info FROM venues')}
     pdb, rdb = db.get_papers_db(), db.get_refs_db()
-    matcher, found, titles, n = Matcher(pdb, rdb), {}, [], 0
+    matcher, found, titles, n, matched = Matcher(pdb, rdb), {}, [], 0, set()
 
     def add(pid, venue, note):
         found.setdefault(pid, {})[note['id']] = o.review_of(note, note.get('replies') or [], venues.get(venue))
 
-    rows = con.execute(
-        'SELECT venue, json, t FROM notes WHERE venue IS NOT NULL AND json IS NOT NULL AND t > ?', (marks['notes'],)
-    )
-    for venue, raw, t in rows:  # the agent alone writes, one transaction at a time: t only grows
-        note, n, marks['notes'] = json.loads(raw), n + 1, max(marks['notes'], t)
-        paper = o.paper(note, remember=False)
-        if not paper:
-            continue
-        titles.append((title_hash(paper['title']), note['id']))
-        pid = rdb.lookup_title(title_hash(paper['title'])) or matcher._ours_by_title(paper['title'], min_words=1)
-        known = pid and pdb.get_many([pid]).get(pid)
-        if pid and (
-            len(norm(paper['title']).split()) >= SHORT_TITLE or known and short_ok(paper['title'], known, paper)
-        ):
-            add(pid, venue, note)
-    rdb.put_review_titles(titles)
+    def store(mark):
+        """what was matched so far, and the mark past it"""
+        rdb.put_review_titles(titles)
+        rdb.put_reviews({pid: list(subs.values()) for pid, subs in found.items()})
+        matched.update(found)
+        titles.clear()
+        found.clear()
+        marks['notes'] = mark
+        db.openreview_marks(marks)
+
+    # ids first (small), each note's json read on its own: a run over every venue re-read is ~100k notes
+    todo = con.execute(
+        'SELECT id, t FROM notes WHERE venue IS NOT NULL AND json IS NOT NULL AND t > ? ORDER BY t', (marks['notes'],)
+    ).fetchall()
+    last, step = marks['notes'], 0
+    for fid, t in todo:
+        # a step ends between two fetch times only: the notes of one time all go in the same step
+        if step >= BATCH and t > last:
+            store(last)
+            step = 0
+        last, step, n = t, step + 1, n + 1
+        try:
+            row = con.execute('SELECT venue, json FROM notes WHERE id = ?', (fid,)).fetchone()
+            if not row or not row[1]:
+                continue
+            venue, note = row[0], json.loads(row[1])
+            paper = o.paper(note, remember=False)
+            if not paper:
+                continue
+            titles.append((title_hash(paper['title']), note['id']))
+            pid = rdb.lookup_title(title_hash(paper['title'])) or matcher._ours_by_title(paper['title'], min_words=1)
+            known = pid and pdb.get_many([pid]).get(pid)
+            if pid and (
+                len(norm(paper['title']).split()) >= SHORT_TITLE or known and short_ok(paper['title'], known, paper)
+            ):
+                add(pid, venue, note)
+        except Exception as e:  # one odd note never stops the rest
+            print('openreview: note %s skipped: %r' % (fid, e))
+    store(last)
 
     newest = marks['papers']
     for pid, title, authors, t in pdb.con.execute(
@@ -65,10 +91,8 @@ def ingest():
             if paper and short_ok(title, ours, paper):
                 add(pid, row[0], note)
     marks['papers'] = newest
-
-    rdb.put_reviews({pid: list(subs.values()) for pid, subs in found.items()})
-    db.openreview_marks(marks)
-    return n, len(found)
+    store(marks['notes'])
+    return n, len(matched)
 
 
 if __name__ == '__main__':

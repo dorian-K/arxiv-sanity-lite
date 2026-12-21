@@ -221,7 +221,7 @@ const onScreen = el => { const r = el.getBoundingClientRect(); return r.bottom >
 const Search = ({ q, d }) => {
     const [value, setValue] = useState(q);
     const field = useRef(null);
-    const live = useRef({ timer: 0, busy: false, next: null, enter: false, shown: null });
+    const live = useRef({ timer: 0, busy: false, next: null, shown: null, entered: 0 });
     // the query of the page shown, except when it is one this box searched as it was typed into: the box
     // has more letters by then (back and forward, links and Enter still set it)
     useEffect(() => { if (q !== live.current.shown || document.activeElement !== field.current) setValue(q); }, [q]);
@@ -266,28 +266,26 @@ const Search = ({ q, d }) => {
         navigate(to, { replace: ours || (!enter && Boolean(new URLSearchParams(window.location.search).get('q'))) });
         L.typedHref = enter ? null : window.location.href;
     };
-    // one search at a time from this box, typed or entered: when it is back, its page shows (from the data
-    // cache, at once) and the newest text goes next. two at once would also take a visitor's one slot twice
+    // one typed search at a time: when it is back, its page shows (from the data cache, at once), even with
+    // more typed meanwhile (results keep coming while you type), and the newest text goes next
     const run = () => {
         const L = live.current;
         if (L.busy || L.next === null) return;
-        const text = L.next, enter = L.enter;
+        const text = L.next;
         L.next = null;
-        L.enter = false;
         L.busy = true;
         const to = target(text);
-        const from = window.location.href; // only this box's own searches move the page while one is out
+        const from = window.location.href, entered = L.entered; // only this box's own searches move the page while one is out
         load(listPath(new URL(to, window.location.href))).then(
             () => {
                 // Enter, a link or back went elsewhere meanwhile: that page stays (Enter on "diffusion"
                 // once showed the "dif" typed before it)
-                if (window.location.href !== from) return;
-                if (L.next !== null && !enter) return; // more typed meanwhile: that one shows next
-                if (!enter && field.current && field.current.value.trim() === '') return; // cleared meanwhile
+                if (window.location.href !== from || L.entered !== entered) return; // (Enter on the page shown: same address)
+                if (field.current && field.current.value.trim() === '') return; // cleared meanwhile
                 L.shown = text;
-                go(to, enter);
+                go(to, false);
             },
-            () => { if (enter && window.location.href === from) go(to, true); }, // entered: the page says what went wrong
+            () => {}, // busy or limited: the results on screen stay, Enter says what went wrong
         ).finally(() => { L.busy = false; run(); });
     };
     const onInput = e => {
@@ -302,9 +300,12 @@ const Search = ({ q, d }) => {
         e.preventDefault();
         const L = live.current, text = e.target.elements.q.value;
         clearTimeout(L.timer);
-        if (!L.busy) { L.next = null; L.shown = text.trim(); go(target(text), true); return; }
-        L.next = text; // after the search that is out: its answer is dropped, this one shows
-        L.enter = true;
+        // at once, never behind a typed search still out: that one's answer is dropped when it comes, since
+        // the page moved (a visitor's request may meet its slot still taken: api() asks again)
+        L.next = null;
+        L.entered++;
+        L.shown = text.trim();
+        go(target(text), true);
     };
     const keys = MAC ? '⌘K' : 'Ctrl K';
     return html`

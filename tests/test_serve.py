@@ -805,7 +805,9 @@ def test_stats_show_page_speed_and_background_work(client, corpus):
     client.get('/ui/list?rank=search&q=vision')
     client.get('/ui/list?rank=tags&tags=cv')
     db.put_job('embed', 12.0, papers=8, left=400)
+    db.put_job('openreview', 3.0, ok=False, error="TypeError('x')", behind=2 * 86400)
     stats = client.get('/ui/stats').get_json()
+    assert stats['openreview'][0]['ok'] is False and stats['openreview'][0]['behind'] == '48.0 h'
     assert (stats['users'], stats['active_users']) == (1, 1)
     client.post('/logout')
     assert 'users' not in client.get('/ui/stats').get_json()

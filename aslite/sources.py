@@ -566,21 +566,24 @@ class OpenReview(Source):
         and its replies. venue: its venue group's content (venue_info), which names the venueid of each status
         """
         ratings, decision = [], ''
-        for r in replies:
-            inv = ' '.join(r.get('invitations') or [r.get('invitation') or ''])
-            c = r.get('content') or {}
+        for r in replies if isinstance(replies, list) else []:
+            if not isinstance(r, dict):
+                continue
+            invs = r.get('invitations') if isinstance(r.get('invitations'), list) else [r.get('invitation')]
+            inv = ' '.join(i for i in invs if isinstance(i, str))
+            c = r.get('content') if isinstance(r.get('content'), dict) else {}
             if re.search(r'/-/Official_Review\b', inv):
-                score = next((self._value(c, k, False) for k in RATING_KEYS if self._value(c, k, False)), '')
-                m = re.match(r'\s*(\d+(?:\.\d+)?)', str(score))
+                score = next((self._text(c, k) for k in RATING_KEYS if self._text(c, k)), '')
+                m = re.match(r'\s*(\d+(?:\.\d+)?)', score)
                 if m:
                     ratings.append(float(m.group(1)) if '.' in m.group(1) else int(m.group(1)))
             elif re.search(r'/-/Decision\b', inv):
-                decision = str(self._value(c, 'decision', False) or '')
-        c = note.get('content') or {}
-        text = ' '.join(str(self._value(c, 'venue', False) or '').split())
-        venueid = str(self._value(c, 'venueid', False) or '')
+                decision = self._text(c, 'decision')
+        c = note.get('content') if isinstance(note.get('content'), dict) else {}
+        text = self._text(c, 'venue')
+        venueid = self._text(c, 'venueid')
         status = None
-        if venue:  # the venue says which venueid means what
+        if isinstance(venue, dict) and venue:  # the venue says which venueid means what
             ids = {
                 venue.get('withdrawn_venue_id'): 'withdrawn',
                 venue.get('desk_rejected_venue_id'): 'desk rejected',
@@ -594,12 +597,13 @@ class OpenReview(Source):
         return {
             'id': note['id'],
             'url': self.abs_url('openreview:' + note['id']),
-            'venue': self.short_name(venueid or (venue or {}).get('id', '')) or text,
+            'venue': self.short_name(venueid or str((venue if isinstance(venue, dict) else {}).get('id') or ''))
+            or text,
             'venue_full': text,
             'status': status or review_status(text, venueid, decision),
             'decision': decision,
             'ratings': ratings,
-            't': int((note.get('cdate') or note.get('tcdate') or 0) // 1000),
+            't': int(self._ms(note, 'cdate', 'tcdate') // 1000),
         }
 
     @staticmethod
@@ -618,6 +622,34 @@ class OpenReview(Source):
         return v if v1 or not isinstance(v, dict) else v.get('value')
 
     @staticmethod
+    def _text(content, key):
+        """a field as one line of text, whatever its shape ({'value': ...} of API 2, plain in API 1, a number;
+        a list or anything else: ''). each venue's forms decide the shapes, so nothing here may assume one"""
+        v = content.get(key) if isinstance(content, dict) else None
+        for _ in range(3):
+            if not isinstance(v, dict):
+                break
+            v = v.get('value')
+        if isinstance(v, bool) or not isinstance(v, (str, int, float)):
+            return ''
+        return ' '.join(str(v).split())
+
+    @staticmethod
+    def _list(content, key):
+        """a field that should be a list (authors), unwrapped; anything else: []"""
+        v = content.get(key) if isinstance(content, dict) else None
+        if isinstance(v, dict):
+            v = v.get('value')
+        return v if isinstance(v, list) else []
+
+    @staticmethod
+    def _ms(note, *keys):
+        """the first of these timestamps (ms) that is a number, else 0"""
+        return next(
+            (v for v in map(note.get, keys) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0), 0
+        )
+
+    @staticmethod
     def _name(a):
         """an author's name: mostly a string, in some venues' notes a dict (user: four ICML 2026 submissions
         whose authors stopped every openreview_ingest.py run for two days)"""
@@ -629,22 +661,23 @@ class OpenReview(Source):
 
     def paper(self, note, remember=True):
         """the paper dict of an API note (shaped like arXiv's, see db._paper_to_row), or None if it isn't a paper"""
-        c = note.get('content') or {}
-        val = lambda k: self._value(c, k, False)  # noqa: E731 (API 1's plain values too)
-        title = ' '.join((val('title') or '').split())
-        if not title or note.get('id') != note.get('forum', note.get('id')):  # a review or comment, not a submission
-            return None
-        ms = note.get('pdate') or note.get('odate') or note.get('cdate') or note.get('tcdate') or 0
-        when = datetime.fromtimestamp(ms / 1000, tz=timezone.utc)
-        venue = ' '.join((val('venue') or '').split())
-        venueid = val('venueid') or ''
+        c = note.get('content') if isinstance(note.get('content'), dict) else {}
+        val = lambda k: self._text(c, k)  # noqa: E731 (API 1's plain values too)
+        title = val('title')
+        if not title or not isinstance(note.get('id'), str) or note['id'] != note.get('forum', note['id']):
+            return None  # a review or comment, not a submission
+        ms = self._ms(note, 'pdate', 'odate', 'cdate', 'tcdate')
+        when = datetime.fromtimestamp(min(ms, 4e12) / 1000, tz=timezone.utc)
+        venue = val('venue')
+        venueid = val('venueid')
         # accepted: the venue as published ("ICLR 2024 poster"); else said in the comment, which venue()
         # doesn't take for a publication ("Submitted to ICLR 2024", rejected, withdrawn)
         accepted = venue and not re.search(r'submitted|withdrawn|rejected|desk', venue + ' ' + venueid, re.I)
         pid = 'openreview:' + note['id']
-        lic = OPENREVIEW_LICENSE.search(note.get('license') or '')
+        license = note.get('license') if isinstance(note.get('license'), str) else ''
+        lic = OPENREVIEW_LICENSE.search(license)
         code = ('by' + lic.group(1).lower() + '/' + lic.group(2)) if lic else ''
-        if re.search(r'\bCC0\b', note.get('license') or ''):
+        if re.search(r'\bCC0\b', license):
             code = 'zero/1.0'
         if remember:  # a paper stored here (not openreview_ingest.py's matching)
             self._remember_license(pid, code)
@@ -656,8 +689,8 @@ class OpenReview(Source):
             '_time_str': when.strftime('%b %d %Y'),
             'published': when.strftime('%Y-%m-%dT%H:%M:%SZ'),
             'title': title,
-            'summary': ' '.join((val('abstract') or val('TL;DR') or '').split()),
-            'authors': [{'name': a} for a in map(self._name, val('authors') or []) if a],
+            'summary': val('abstract') or val('TL;DR'),
+            'authors': [{'name': a} for a in map(self._name, self._list(c, 'authors')) if a],
             'tags': [{'term': self.category}],
             'arxiv_comment': '' if accepted else venue,
             'arxiv_journal_ref': venue if accepted else '',

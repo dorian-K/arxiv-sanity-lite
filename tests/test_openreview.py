@@ -205,8 +205,16 @@ def test_ingest_keeps_its_progress_and_skips_an_odd_note(corpus, monkeypatch):
     with db.get_refs_db() as rdb:
         got = rdb.reviews_of([p['_id'] for p in papers])
         assert sorted(got) == ['2601.00006', '2601.00008']
+    # matching changed since (MATCH_VERSION): every note is matched again, the one skipped too, no command needed
+    monkeypatch.setattr(ing.o, 'paper', real)
+    keep(dict(keep(), version=1))
+    n, matched = ing.ingest()
+    assert n == con.execute('SELECT count(*) FROM notes WHERE venue IS NOT NULL AND json IS NOT NULL').fetchone()[0]
+    with db.get_refs_db() as rdb:
+        assert '2601.00007' in rdb.reviews_of(['2601.00007'])
         with rdb.con:
-            rdb.con.execute("DELETE FROM reviews WHERE pid IN ('2601.00006', '2601.00008')")
+            rdb.con.execute("DELETE FROM reviews WHERE pid IN ('2601.00006', '2601.00007', '2601.00008')")
+    assert keep()['version'] == ing.MATCH_VERSION and ing.ingest()[0] == 0
 
 
 def test_authors_given_as_dicts_are_names():
@@ -216,3 +224,35 @@ def test_authors_given_as_dicts_are_names():
     note = {'id': 'X', 'forum': 'X', 'content': {'title': {'value': 'T'}, 'authors': {'value': [
         'Ann Lee', {'fullname': 'Bo Chen'}, {'name': {'first': 'Cy', 'last': 'Du'}}, {'id': '~x1'}, 7]}}}  # fmt: skip
     assert [a['name'] for a in o.paper(note, remember=False)['authors']] == ['Ann Lee', 'Bo Chen', 'Cy Du']
+
+
+def test_notes_of_any_shape_never_raise():
+    """every field of a note and its replies in shapes OpenReview might send (a venue's form decides them): read
+    or left out, never an exception (user: four notes with unusual authors stopped the matching for two days)"""
+    import itertools
+
+    from aslite import sources
+
+    o = sources.OPENREVIEW
+    shapes = [None, '', 'Text 7', 7, 7.5, True, [], ['a', 'b'], [{'x': 1}], {}, {'value': None}, {'value': 'v 6'},
+              {'value': ['a', {'fullname': 'B C'}]}, {'value': {'value': 'deep'}}, {'first': 'A', 'last': 'B'}]  # fmt: skip
+    fields = ['title', 'authors', 'abstract', 'TL;DR', 'venue', 'venueid', 'rating', 'decision']
+    venue = {'id': 'V', 'submission_venue_id': 'V/Submission', 'rejected_venue_id': 'V/Rejected'}
+    for field, shape in itertools.product(fields, shapes):
+        content = {'title': {'value': 'A title'}, field: shape}
+        for note in (
+            {'id': 'N', 'forum': 'N', 'content': content, 'cdate': 1790000000000},
+            {'id': 'N', 'forum': 'N', 'content': content, 'license': shape, 'pdate': shape if isinstance(shape, int) else None},
+            {'id': 'N', 'content': shape if isinstance(shape, dict) else None},
+        ):  # fmt: skip
+            replies = [{'invitations': ['x/-/Official_Review'], 'content': content},
+                       {'invitations': shape, 'invitation': shape, 'content': content},
+                       {'invitations': ['x/-/Decision'], 'content': {'decision': shape}}]  # fmt: skip
+            p = o.paper(note, remember=False)
+            assert p is None or (isinstance(p['title'], str) and all(isinstance(a['name'], str) for a in p['authors']))
+            for v in (venue, None, {}):
+                r = o.review_of(note, replies, v)
+                assert isinstance(r['venue'], str) and all(isinstance(x, (int, float)) for x in r['ratings']), (
+                    field,
+                    shape,
+                )

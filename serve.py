@@ -2265,6 +2265,15 @@ def ui_stats():
         )
         for t, _, sec, i in reversed(runs('compute')[-5:])
     ]
+    # OpenReview statuses and ratings (openreview_ingest.py): its runs, and a warning when they fail or fall
+    # behind what the agent read (two days of failed runs once went unseen)
+    ors = runs('openreview')
+    context['openreview'] = [
+        dict(ago=fmt_ago(t), took=fmt_seconds(sec), ok=i.get('ok', True), read=i.get('read'), matched=i.get('matched'),
+             skipped=i.get('n_skipped', 0), first=(i.get('skipped') or [''])[0], error=i.get('error', ''),
+             behind=fmt_seconds(i.get('behind') or 0) if (i.get('behind') or 0) > 3600 else '')
+        for t, _, sec, i in reversed(ors[-5:])
+    ]  # fmt: skip
     context['fetches'] = [
         dict(ago=fmt_ago(t), took=fmt_seconds(sec), new=i.get('new'), ok=i.get('ok', True))
         for t, _, sec, i in reversed(runs('arxiv')[-5:])

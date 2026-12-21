@@ -162,6 +162,13 @@ export const StatsPage = () => {
                 Last 24 hours: ${r.day} papers${r.left ? ', ' + r.left + ' waiting' : ''}.
                 ${' '}${r.titles ? 'References are matched against ' + r.titles + ' arXiv titles.' : 'No table of all arXiv titles yet (import_snapshot.py --titles).'}</p>`
             : html`<p class="muted">Nothing yet (enrich_daemon.py, ENRICH_ENABLED=1).</p>`}
+            ${d.openreview && d.openreview.length ? html`<h2>OpenReview statuses and ratings</h2>
+            ${(!d.openreview[0].ok || d.openreview[0].behind) && html`<p class="form-error">
+                ${!d.openreview[0].ok ? 'The last run failed: ' + d.openreview[0].error + '. ' : ''}
+                ${d.openreview[0].behind ? 'Matching is ' + d.openreview[0].behind + ' behind what was read from OpenReview.' : ''}</p>`}
+            <${Table} head=${['Finished', 'Took', 'Read', 'Matched', 'Skipped']}
+                rows=${d.openreview.map(o => [o.ago, o.took, o.ok ? o.read : 'failed', o.ok ? o.matched : '',
+                    o.skipped ? html`<span title=${o.first}>${o.skipped}</span>` : 0])} />` : ''}
             <h2>Fetching new papers from arXiv</h2>
             ${d.fetches.length ? html`<${Table} head=${['Finished', 'Took', 'New or updated']}
                 rows=${d.fetches.map(f => [f.ago, f.took, f.new + (f.ok ? '' : " (arXiv didn't answer)")])} />`

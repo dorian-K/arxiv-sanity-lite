@@ -738,12 +738,25 @@ details.danger form { margin-top: 10px; }
 /* ---------------------------------------------------------------------------
    cards or titles only */
 
-.viewswitch { display: flex; gap: 4px; margin-left: auto; }
-.viewswitch .btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
-@media (max-width: 720px) { .share-word { display: none; } } /* so it fits beside the filter */
+.viewswitch { display: flex; align-items: center; gap: 12px; margin-left: auto; }
+/* on or off: a knob in a track (user: it should look like a switch) */
+.switch { display: inline-flex; align-items: center; gap: 8px; min-height: 30px; padding: 0; font: inherit; font-size: 14px; color: var(--muted); background: none; border: 0; border-radius: 6px; cursor: pointer; }
+.switch:hover, .switch[aria-checked="true"] { color: var(--text); }
+.switch:focus-visible { outline: 2px solid var(--tag); outline-offset: 3px; }
+.switch-track { flex: none; box-sizing: border-box; width: 34px; height: 20px; padding: 2px; border: 1px solid var(--muted); border-radius: 999px; transition: background .15s, border-color .15s; }
+.switch-track::before { content: ""; display: block; width: 14px; height: 14px; border-radius: 50%; background: var(--muted); transition: transform .15s, background .15s; }
+.switch[aria-checked="true"] .switch-track { background: var(--accent); border-color: var(--accent); }
+.switch[aria-checked="true"] .switch-track::before { background: var(--accent-text); transform: translateX(14px); }
+@media (prefers-reduced-motion: reduce) { .switch-track, .switch-track::before { transition: none; } }
 /* a line of text or a filter, with what belongs to it at its right end */
 .headline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin-top: 8px; }
 #taghead .headline p { flex: 1 1 300px; margin: 0; }
+@media (max-width: 720px) { /* so the switch and Share fit beside the filter */
+    .share-word { display: none; }
+    .headline { column-gap: 8px; }
+    .viewswitch { gap: 8px; }
+    .switch { gap: 6px; }
+}
 
 .rel_papers:has(.rel_compact) { gap: 0; }
 .rel_paper.rel_compact {

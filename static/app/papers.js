@@ -659,8 +659,8 @@ export const ViewSwitch = ({ share }) => {
     <div class="viewswitch">
         ${share ? html`<button type="button" class="btn btn-small" onClick=${doShare} aria-label="share"
                 title="copy a link to this page that others can open">${copied ? '✓ Link copied' : html`🔗<span class="share-word"> Share</span>`}</button>` : null}
-        <button type="button" class="btn btn-small" aria-pressed=${mode === 'compact'} onClick=${() => setView(mode === 'compact' ? 'cards' : 'compact')}
-                title=${mode === 'compact' ? 'show each paper as a card again' : 'one line per paper, only its title; ▸ opens one'}>Compact</button>
+        <button type="button" class="switch" role="switch" aria-checked=${mode === 'compact'} onClick=${() => setView(mode === 'compact' ? 'cards' : 'compact')}
+                title=${mode === 'compact' ? 'show each paper as a card again' : 'one line per paper, only its title; ▸ opens one'}>Compact<span class="switch-track" aria-hidden="true"></span></button>
     </div>`;
 };
 

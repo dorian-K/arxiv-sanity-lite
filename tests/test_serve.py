@@ -1007,6 +1007,19 @@ def test_reading_offline_pack_and_pdfs(client, corpus, monkeypatch):
     d = client.get(f'/ui/list?rank=citing&pid={pids[2]}').get_json()
     assert [p['id'] for p in d['papers']] == sorted(times, key=lambda p: -times[p])
     assert d['heading'] == 'Citing: ' + corpus[pids[2]]['title'] and 'likely cited more' in d['notice']
+    # a pasted link shows that paper alone, with how much is around it; words beside it make it a search again
+    for q in (pids[2], f'https://arxiv.org/abs/{pids[2]}v3', f'https://arxiv.org/pdf/{pids[2]}.pdf'):
+        d = client.get('/ui/list', query_string={'q': q}).get_json()
+        assert [p['id'] for p in d['papers']] == [pids[2]] and d['heading'] == ''
+        assert d['one'] == {'pid': pids[2], 'references': None, 'citing': 2}
+    assert client.get('/ui/list', query_string={'q': f'{pids[2]} model'}).get_json()['one'] is None
+    assert client.get('/ui/list?q=2699.99999').get_json()['one'] is None
+    d = client.get(f'/ui/list?rank=references&pid={pids[2]}').get_json()
+    assert d['papers'] == [] and "aren't known here yet" in d['notice']
+    d = client.get(f'/ui/list?rank=references&pid={pids[1]}').get_json()
+    assert pids[2] in [p['id'] for p in d['papers']] and d['heading'].startswith('References of: ')
+    one = client.get('/ui/list', query_string={'q': pids[1]}).get_json()['one']
+    assert one['references'] == len(d['papers'])
     digest_cards = client.get('/ui/digest').get_json()['sections'][0]['papers']
     assert digest_cards[0]['cites'] == 0
     ids = [p['id'] for s in pack['sections'] if s['key'] != 'digest' for p in s['papers']]

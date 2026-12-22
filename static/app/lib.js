@@ -344,6 +344,20 @@ export function withOwner(url, owner = shared.owner) {
     return url;
 }
 
+// what is being typed into a search box when its page is swapped for another under the user (the papers on the
+// device for the live site when the network is back, or the other way round): the box of the new page takes it
+// over, cursor included. only the box in use, and only for a moment (user: what I type must stay)
+let draft = null;
+export const keepDraft = el => {
+    if (el && el.value && document.activeElement === el) draft = { text: el.value, start: el.selectionStart, end: el.selectionEnd, at: Date.now() };
+};
+export const takeDraft = () => {
+    const d = draft;
+    draft = null;
+    return d && Date.now() - d.at < 5000 ? d : null;
+};
+export const placeCursor = (el, d) => { el.focus({ preventScroll: true }); el.setSelectionRange(d.start, d.end); };
+
 history.scrollRestoration = 'manual';
 // the first page: its #anchor (a link in a mail), or where a reload left it
 let pendingScroll = window.location.hash ? { hash: window.location.hash } : { y: (history.state && history.state.scroll) || 0 };

@@ -351,7 +351,8 @@ const Review = ({ r }) => {
             (${o.status}${o.ratings && o.ratings.length ? ', ratings ' + o.ratings.join(', ') : ''})</span>`)}
         </div>`;
 };
-export const Paper = ({ paper: p, quickTag, tagFit }) => {
+// full: the whole card even in the one-line view (a paper searched for by its link)
+export const Paper = ({ paper: p, quickTag, tagFit, full }) => {
     const page = useContext(Page);
     const canEdit = page.canEdit;
     const hl = page.hl || null; // where a search matched (highlight.js)
@@ -366,7 +367,7 @@ export const Paper = ({ paper: p, quickTag, tagFit }) => {
     const [, bump] = useState(0);
     const [open, setOpen] = useState(false);
     const [expanded, setExpanded] = useState(false); // one paper opened in the compact view
-    const compactView = view.use() === 'compact';
+    const compactView = view.use() === 'compact' && !full;
     const ai = useAiSummary(p);
     const found = p.review && p.review.matches.length ? p.review : null;
     const aboutTab = about.use();
@@ -537,6 +538,8 @@ const EMPTY = {
     down: 'Nothing rated "doesn\'t fit" here.',
     tags: 'Nothing new to recommend here. Try a longer time window, or save a few more papers.',
     search: 'No papers match this search.',
+    references: 'None of the papers it cites are on this site.',
+    pid: 'No related papers found.',
     citing: 'No paper here cites it yet, of those whose references this site has read.',
 };
 
@@ -567,7 +570,7 @@ const FitScore = ({ fit, id }) => {
         title=${'fits your tag ' + f.tag + ' best: it would rank in the ' + fmtPct(f.pct) + ' of all papers for it'}>${f.tag}${' '}<span class="rel_for_pct">${fmtPct(f.pct)}</span></a>`;
 };
 
-export const PaperList = ({ papers }) => {
+export const PaperList = ({ papers, full }) => {
     const page = useContext(Page);
     const fit = useFit(papers, page);
     if (papers.length === 0) {
@@ -577,7 +580,7 @@ export const PaperList = ({ papers }) => {
     const quickTag = page.canEdit && page.rank === 'tags' && page.userTags.includes(page.tags) ? page.tags : null;
     // on "For you", each paper was picked by one tag: its votes go to that tag
     const voteTag = p => (page.canEdit && p.for_tag ? p.for_tag : quickTag);
-    return html`<div id="paperList" class="rel_papers">${papers.map(p => html`<${Paper} key=${p.id} paper=${p} quickTag=${voteTag(p)} tagFit=${fit} />`)}</div>`;
+    return html`<div id="paperList" class="rel_papers">${papers.map(p => html`<${Paper} key=${p.id} paper=${p} quickTag=${voteTag(p)} tagFit=${fit} full=${full} />`)}</div>`;
 };
 
 // what the list will look like, blanked, while the results are on their way: cards or lines

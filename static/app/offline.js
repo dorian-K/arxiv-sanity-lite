@@ -12,7 +12,7 @@
 // it becomes a light copy of ~200 kB (shrink.js: worse images, the reader's own fonts for the text,
 // rounded drawings, stored LZMA-packed; nothing left out), up to LIGHT_BUDGET for all of them, the
 // oldest let go of first
-import { html, useState, useEffect, store, api, tagRequest, CopyLink, me, offline, unsynced, flushChanges, refreshMe, onPaperChange, canEdit, pageReady, location } from 'app/lib';
+import { html, useState, useEffect, useRef, store, api, tagRequest, CopyLink, me, offline, unsynced, flushChanges, refreshMe, onPaperChange, canEdit, pageReady, location, keepDraft, takeDraft, placeCursor } from 'app/lib';
 import { Paper, Page } from 'app/papers';
 import { matcher } from 'app/highlight';
 
@@ -762,10 +762,16 @@ export function searchPack(pack, q) {
 const PackSearch = ({ pack, onDevice, page, children }) => {
     const [q, setQ] = useState('');
     const [all, setAll] = useState(false);
+    const field = useRef(null);
+    useEffect(() => {
+        const d = takeDraft(); // typed in the live site's box as the network went
+        if (d) { field.current.value = d.text; setQ(d.text); placeCursor(field.current, d); }
+        return () => keepDraft(field.current);
+    }, []);
     const res = q.trim() ? searchPack(pack, q) : null;
     const shown = res ? (all ? res.papers : res.papers.slice(0, SEARCH_SHOW)) : [];
     return html`<div class="pack-search">
-        <input class="form-control" type="search" value=${q} placeholder="Search the papers on this device"
+        <input class="form-control" type="search" ref=${field} value=${q} placeholder="Search the papers on this device"
             aria-label="search the papers on this device" title="titles, authors, abstracts, AI summaries and your notes; works offline"
             onInput=${e => { setQ(e.target.value); setAll(false); }} onKeyDown=${e => { if (e.key === 'Escape') setQ(''); }} />
         ${res ? html`<p class="muted pack-search-count">${res.papers.length ? `${res.papers.length} of the ${new Set(allPapers(pack).map(p => p.id)).size} papers on this device match` : 'No paper on this device matches.'}</p>

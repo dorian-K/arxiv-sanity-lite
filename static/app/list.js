@@ -2,14 +2,14 @@
 // search, newest, similar to a paper), with the user's tags, the tabs of a tag and the
 // ranking's settings. every choice changes the address and fetches /ui/list with it
 import { matcher } from 'app/highlight';
-import { html, setShared, useState, useEffect, useRef, me, api, useData, load, refetch, navigate, location, tagRequest, canEdit, Err, useAction, prefetchOnHover, costly } from 'app/lib';
+import { html, setShared, useState, useEffect, useRef, useContext, me, api, useData, load, refetch, navigate, withOwner, keepDraft, takeDraft, placeCursor, location, tagRequest, canEdit, Err, useAction, prefetchOnHover, costly } from 'app/lib';
 import { Page, PaperList, Skeleton, ViewSwitch, WordList, TagCheck, ViewBanner, tagUrl, FOR_YOU_DAYS, withMadeTags } from 'app/papers';
 
 // a page address -> the address of its data
 export const listPath = url => '/ui/list' + url.search;
 // on hover, only lists that cost nothing to make: a hovered Recommended chip would train a model
 // (and use up the user's rate limit) for a page they may never open
-const CHEAP = ['saved', 'unread', 'down', 'cited', 'citing', 'time'];
+const CHEAP = ['saved', 'unread', 'down', 'cited', 'citing', 'references', 'time'];
 prefetchOnHover(url => (url.pathname === '/' && CHEAP.includes(url.searchParams.get('rank')) && !url.searchParams.get('q') ? listPath(url) : null));
 
 const TABS = ['saved', 'unread', 'down', 'cited'];
@@ -221,10 +221,10 @@ const onScreen = el => { const r = el.getBoundingClientRect(); return r.bottom >
 const Search = ({ q, d }) => {
     const [value, setValue] = useState(q);
     const field = useRef(null);
-    const live = useRef({ timer: 0, busy: false, next: null, shown: null, entered: 0 });
+    const live = useRef({ timer: 0, busy: false, next: null, own: new Set(), entered: 0 });
     // the query of the page shown, except when it is one this box searched as it was typed into: the box
     // has more letters by then (back and forward, links and Enter still set it)
-    useEffect(() => { if (q !== live.current.shown || document.activeElement !== field.current) setValue(q); }, [q]);
+    useEffect(() => { if (!live.current.own.has(q) || document.activeElement !== field.current) setValue(q); }, [q]);
     const grab = () => { const el = field.current; if (el) { el.focus({ preventScroll: true }); el.select(); } };
     useEffect(() => {
         // the box is ready to type into when the site opens (user request); never taken from a field in use
@@ -243,6 +243,10 @@ const Search = ({ q, d }) => {
             grab();
         };
         const vis = () => document.visibilityState === 'visible' && back();
+        const pop = () => live.current.own.clear(); // back and forward: the box follows the page
+        const d = takeDraft(); // typed in the box of the papers on the device, as the site came back
+        if (d) { field.current.value = d.text; placeCursor(field.current, d); type(d.text); }
+        window.addEventListener('popstate', pop);
         document.addEventListener('keydown', key);
         window.addEventListener('focus', back);
         document.addEventListener('visibilitychange', vis);
@@ -250,21 +254,25 @@ const Search = ({ q, d }) => {
             document.removeEventListener('keydown', key);
             window.removeEventListener('focus', back);
             document.removeEventListener('visibilitychange', vis);
+            window.removeEventListener('popstate', pop);
+            keepDraft(field.current);
             clearTimeout(live.current.timer);
         };
     }, []);
     const target = text => {
         const p = new URLSearchParams({ q: text });
         if (d && d.viewing && d.owner) p.set('u', d.owner);
-        return '/?' + p.toString();
+        return withOwner(new URL('/?' + p.toString(), window.location.href)).href;
     };
+    // the address on screen, whoever's it says it is: app.js adds ?u= to a page just opened, which is no move
+    const here = () => { const u = new URL(window.location.href); u.searchParams.delete('u'); return u.href; };
     // the results of what is typed replace each other in the history, and Enter replaces them too: back
     // goes to the page before the search, not to "transfo"
     const go = (to, enter) => {
         const L = live.current;
-        const ours = window.location.href === L.typedHref;
+        const ours = here() === L.typedHref;
         navigate(to, { replace: ours || (!enter && Boolean(new URLSearchParams(window.location.search).get('q'))) });
-        L.typedHref = enter ? null : window.location.href;
+        L.typedHref = enter ? null : here();
     };
     // one typed search at a time: when it is back, its page shows (from the data cache, at once), even with
     // more typed meanwhile (results keep coming while you type), and the newest text goes next
@@ -275,21 +283,20 @@ const Search = ({ q, d }) => {
         L.next = null;
         L.busy = true;
         const to = target(text);
-        const from = window.location.href, entered = L.entered; // only this box's own searches move the page while one is out
+        const from = here(), entered = L.entered; // only this box's own searches move the page while one is out
         load(listPath(new URL(to, window.location.href))).then(
             () => {
                 // Enter, a link or back went elsewhere meanwhile: that page stays (Enter on "diffusion"
                 // once showed the "dif" typed before it)
-                if (window.location.href !== from || L.entered !== entered) return; // (Enter on the page shown: same address)
+                if (here() !== from || L.entered !== entered) return; // (Enter on the page shown: same address)
                 if (field.current && field.current.value.trim() === '') return; // cleared meanwhile
-                L.shown = text;
+                L.own.add(text);
                 go(to, false);
             },
             () => {}, // busy or limited: the results on screen stay, Enter says what went wrong
         ).finally(() => { L.busy = false; run(); });
     };
-    const onInput = e => {
-        const text = e.target.value;
+    const type = text => {
         setValue(text);
         const L = live.current;
         clearTimeout(L.timer);
@@ -298,13 +305,13 @@ const Search = ({ q, d }) => {
     };
     const submit = e => {
         e.preventDefault();
-        const L = live.current, text = e.target.elements.q.value;
+        const L = live.current, text = e.target.elements.q.value.trim();
         clearTimeout(L.timer);
         // at once, never behind a typed search still out: that one's answer is dropped when it comes, since
         // the page moved (a visitor's request may meet its slot still taken: api() asks again)
         L.next = null;
         L.entered++;
-        L.shown = text.trim();
+        L.own.add(text);
         go(target(text), true);
         refetch(listPath(new URL(window.location.href))).catch(() => {}); // the address as navigate() made it; errors show on the page
     };
@@ -312,8 +319,8 @@ const Search = ({ q, d }) => {
     return html`
     <form id="searchrow" onSubmit=${submit}>
         <span class="qbox">
-            <input name="q" type="search" id="qfield" ref=${field} value=${value} onInput=${onInput}
-                   placeholder="Search papers…" aria-label="search" autocomplete="off"
+            <input name="q" type="search" id="qfield" ref=${field} value=${value} onInput=${e => type(e.target.value)}
+                   placeholder="Search, or paste a paper's link…" aria-label="search" autocomplete="off"
                    title=${FINE ? 'search titles, authors and abstracts; results come as you type (' + keys + ' or / to jump here)' : 'search titles, authors and abstracts'}
                    aria-keyshortcuts=${MAC ? 'Meta+K /' : 'Control+K /'} />
             ${FINE ? html`<kbd class="qkeys" aria-hidden="true" title=${'press ' + keys + ' (or /) anywhere on the page to jump to the search'}>${keys}</kbd>` : null}
@@ -372,16 +379,79 @@ const MissingPaper = ({ miss, editable, userTags }) => {
     </section>`;
 };
 
+// one paper, found by its link or id (user): below its card, what is around it. side by side as tabs, folded one
+// under the other on phones; the related ones are open. each list is asked for when it is opened
+const NARROW = window.matchMedia('(max-width: 720px)');
+const AROUND = [
+    ['pid', 'Related papers', 'the papers most like it, by a model trained on it'],
+    ['references', 'References', 'the papers it cites that are on this site'],
+    ['citing', 'Cited by', 'the papers here that cite it, newest first; only those whose references this site has read'],
+];
+const AroundList = ({ rank, pid }) => {
+    const page = useContext(Page);
+    const [s, setS] = useState({});
+    const [round, setRound] = useState(0);
+    const path = '/?rank=' + rank + '&pid=' + encodeURIComponent(pid);
+    useEffect(() => {
+        let live = true;
+        setS({});
+        load(listPath(withOwner(new URL(path, window.location.href), page.viewing ? page.owner : ''))).then(
+            d => live && setS({ d }), e => live && setS({ error: e.message }));
+        return () => { live = false; };
+    }, [path, round]);
+    if (s.error) return html`<div class="empty"><span class="form-error">${s.error}</span>
+        ${' '}<button type="button" class="linkbtn" onClick=${() => setRound(n => n + 1)}>Try again</button></div>`;
+    if (!s.d) return html`<${Skeleton} count=${3} caption=${rank === 'pid' ? 'Finding related papers…' : 'Loading…'} />`;
+    const papers = s.d.papers.filter(p => p.id !== pid);
+    return html`
+        ${s.d.notice ? html`<div class="notice">${s.d.notice}
+            ${rank === 'references' && !papers.length ? html` <a ...${costly('graph', pid)}>Open its graph</a>` : null}</div>` : null}
+        ${papers.length || !s.d.notice ? html`<${Page.Provider} value=${{ ...page, rank, tags: '', hl: null }}><${PaperList} papers=${papers} /></${Page.Provider}>` : null}
+        ${s.d.has_next ? html`<p class="around-more"><a href=${path + '&page_number=2'} rel="nofollow">More →</a></p>` : null}`;
+};
+const AroundPaper = ({ one }) => {
+    const [narrow, setNarrow] = useState(NARROW.matches);
+    const [tab, setTab] = useState('pid');
+    const [open, setOpen] = useState(['pid']); // on phones, where each folds on its own
+    useEffect(() => {
+        const f = () => setNarrow(NARROW.matches);
+        NARROW.addEventListener('change', f);
+        return () => NARROW.removeEventListener('change', f);
+    }, []);
+    const label = (rank, name) => (rank === 'pid' || one[rank] === null ? name : `${name} (${one[rank]})`);
+    if (narrow) return html`<div class="around">
+        ${AROUND.map(([rank, name, title]) => {
+            const on = open.includes(rank);
+            return html`<section key=${rank}>
+                <h2><button type="button" class="around-fold" aria-expanded=${on} title=${title}
+                    onClick=${() => setOpen(on ? open.filter(x => x !== rank) : [...open, rank])}>${on ? '▾' : '▸'} ${label(rank, name)}</button></h2>
+                ${on ? html`<${AroundList} rank=${rank} pid=${one.pid} />` : null}
+            </section>`;
+        })}</div>`;
+    return html`<div class="around">
+        <div class="tabs" role="tablist" aria-label="around this paper">
+            ${AROUND.map(([rank, name, title]) => html`<button key=${rank} type="button" role="tab" aria-selected=${tab === rank} title=${title}
+                class=${tab === rank ? 'active' : ''} onClick=${() => setTab(rank)}>${label(rank, name)}</button>`)}
+        </div>
+        <div role="tabpanel"><${AroundList} key=${tab} rank=${tab} pid=${one.pid} /></div>
+    </div>`;
+};
+
+const NO_PAGE = { rank: '', tags: '', viewing: false, owner: '', canEdit: false, userTags: [] };
 export const ListPage = () => {
     const url = location.use();
     const m = me.use();
     const path = listPath(url);
     const { data: d, error, loading, reload, dataPath, kept } = useData(path, waitingFor(url));
-    if (!d) {
-        if (error) return html`<${Search} q=${url.searchParams.get('q') || ''} /><div class="page"><section class="card"><p class="form-error">${error}</p>
-            <button type="button" class="btn" onClick=${reload}>Try again</button></section></div>`;
-        return html`<${Search} q=${url.searchParams.get('q') || ''} /><${Skeleton} caption=${waitingFor(url)} />`;
-    }
+    // the same tree with and without data: the search box stays the same element, so what is typed while the page
+    // loads (or its kept copy gives way to the live one) stays in it (user), focus and cursor too
+    if (!d) return html`
+    <${Page.Provider} value=${NO_PAGE}>
+        <${Search} key="search" q=${url.searchParams.get('q') || ''} />
+        ${error ? html`<div class="page" key="error"><section class="card"><p class="form-error">${error}</p>
+            <button type="button" class="btn" onClick=${reload}>Try again</button></section></div>`
+        : html`<${Skeleton} key="skeleton" caption=${waitingFor(url)} />`}
+    </${Page.Provider}>`;
     setShared(d, m);
     const g = d.gvars;
     const userTags = withMadeTags(d.tags.map(t => t.name).filter(n => n !== 'all'));
@@ -407,13 +477,13 @@ export const ListPage = () => {
     <${Page.Provider} value=${page}>
         <${ViewBanner} info=${d} />
         <${Welcome} d=${d} m=${m} />
-        <${Search} q=${g.search_query} d=${d} />
+        <${Search} key="search" q=${g.search_query} d=${d} />
         ${d.tags.length ? html`<${TagList} tags=${d.tags} g=${g} d=${d} />` : null}
         ${d.tag_view ? html`<${TagHead} d=${d} g=${g} editable=${editable} />` : d.heading ? html`
         <section id="taghead"><h1>${d.heading}</h1><${PubFilter} g=${g} /></section>` : null}
         ${d.tag_view && d.viewing && g.tags !== 'all' && userTags.includes(g.tags) ? html`<${CopyTag} d=${d} g=${g} key=${g.tags} />` : null}
         ${SLOW_RANKS.includes(g.rank) ? html`<${Tools} d=${d} g=${g} single=${single} key=${dataPath} />` : null}
-        <${ViewSwitch} share=${Boolean(m.user || d.viewing)} />
+        ${d.one && !d.papers.length ? null : html`<${ViewSwitch} share=${Boolean(m.user || d.viewing)} />`}
         <section id="wrap" class=${loading && !slow ? 'stale' : ''}>
             ${slow ? html`<${Skeleton} caption=${waitingFor(url)} />` : html`
             ${error ? html`<div class="empty"><span class="form-error">${error}</span>
@@ -422,12 +492,13 @@ export const ListPage = () => {
                 ${' '}<a href=${'/?' + exact.toString()}>Search for “${g.search_query}” instead</a></div>` : null}
             ${d.notice ? html`<div class="notice">${d.notice}</div>` : null}
             ${d.missing ? html`<${MissingPaper} miss=${d.missing} editable=${editable} userTags=${userTags} key=${d.missing.pid} />` : null}
-            ${d.missing && !d.papers.length ? null : html`<${PaperList} papers=${d.papers} key=${dataPath + ':' + kept} />`}`}
+            ${d.missing && !d.papers.length ? null : html`<${PaperList} papers=${d.papers} full=${Boolean(d.one)} key=${dataPath + ':' + kept} />`}
+            ${d.one && d.papers.length ? html`<${AroundPaper} one=${d.one} key=${'around ' + d.one.pid} />` : null}`}
         </section>
-        <nav id="pagination" aria-label="pages">
+        ${d.one ? null : html`<nav id="pagination" aria-label="pages">
             <button class="btn" disabled=${pageNo <= 1} onClick=${() => goPage(pageNo - 1)}>← prev</button>
             <span>page ${pageNo}</span>
             <button class="btn" disabled=${!d.has_next} onClick=${() => goPage(pageNo + 1)}>next →</button>
-        </nav>
+        </nav>`}
     </${Page.Provider}>`;
 };

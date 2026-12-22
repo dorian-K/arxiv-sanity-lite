@@ -718,14 +718,15 @@ details.danger form { margin-top: 10px; }
 #taghead h1 { margin: 0 0 8px; font-size: 24px; }
 #taghead p { margin: 8px 0 0; font-size: 14px; }
 .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); }
-.tabs a {
+.tabs a, .tabs button {
     padding: 6px 14px;
     margin-bottom: -1px;
     color: var(--muted);
     border-bottom: 2px solid transparent;
 }
-.tabs a:hover { color: var(--text); text-decoration: none; }
-.tabs a.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
+.tabs button { font: inherit; background: none; border-width: 0 0 2px; cursor: pointer; }
+.tabs a:hover, .tabs button:hover { color: var(--text); text-decoration: none; }
+.tabs a.active, .tabs button.active { color: var(--accent); border-bottom-color: var(--accent); font-weight: 600; }
 
 #optgrid label small { font-size: 11px; color: var(--muted); opacity: .85; }
 
@@ -814,7 +815,13 @@ details.danger form { margin-top: 10px; }
 #taghead h1 .deltag { margin-left: 10px; font-size: 13px; font-weight: normal; color: var(--neg); vertical-align: middle; }
 #optgrid .btn { align-self: end; justify-self: start; margin: 0; }
 .tabs { overflow-x: auto; scrollbar-width: none; }
-.tabs a { white-space: nowrap; }
+.tabs a, .tabs button { white-space: nowrap; }
+/* a paper found by its link: a line, then what is around it */
+.around { margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--border); }
+.around .tabs { margin-bottom: 14px; }
+.around h2 { margin: 0; font-size: 16px; }
+.around-fold { width: 100%; min-height: 44px; padding: 0; font: inherit; text-align: left; color: var(--text); background: none; border: 0; cursor: pointer; }
+.around-more { text-align: center; }
 @media (max-width: 600px) {
     .tabs a { padding: 6px 8px; font-size: 14px; }
     .tabrow { align-items: center; }

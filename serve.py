@@ -1295,6 +1295,30 @@ def citing_rank(pid):
     return pids, [times[c] for c in pids]
 
 
+def references_rank(pid):
+    """(pids, scores, info): the papers here that pid cites, in the order of its bibliography. info: whether its
+    references are known, whether enrich_daemon.py tried (read), and how many of them aren't on this site"""
+    try:
+        status, _, rows = _refs_db().references_of(pid)
+    except Exception as e:  # refs.sqlite trouble: an empty list, not a broken page
+        print("reading references failed: %s" % (e,))
+        return [], [], {'known': False, 'read': False, 'elsewhere': 0}
+    times = get_times()[0]
+    pids = list(dict.fromkeys(r[1] for r in rows if r[1] in times and r[1] != pid))
+    elsewhere = sum(1 for r in rows if r[1] not in times)
+    return pids, [0.0] * len(pids), {'known': bool(rows), 'read': status == 'ok', 'elsewhere': elsewhere}
+
+
+def one_paper(q):
+    """what a search for one paper's link or id shows below its card: {pid, references: how many of those it cites
+    are here (None: not read yet), citing: how many here cite it}, or None for any other search"""
+    pid = find_paper_id(q) if q and len(q.split()) == 1 else None
+    if not pid or pid not in get_papers():
+        return None
+    refs, _, info = references_rank(pid)
+    return {'pid': pid, 'references': len(refs) if info['known'] else None, 'citing': len(citing_rank(pid)[0])}
+
+
 _cited_counts = OrderedDict()  # (owner, tags, their state, refs and papers versions) -> how many
 _cited_counts_lock = threading.Lock()
 
@@ -1379,8 +1403,10 @@ def search_rank(q: str = ''):
         return [], []  # no query? no results
     # a paper's link or id in the query: show that paper first
     pid = find_paper_id(q)
-    if pid and pid not in get_papers() and len(q.split()) == 1:
-        return [], []  # just a link to a paper that isn't here: the page offers to add it (missing_paper)
+    if pid and len(q.split()) == 1:  # just a link or id: that paper alone, with what is around it (one_paper), or
+        return (
+            ([pid], [1.0]) if pid in get_papers() else ([], [])
+        )  # none, and the page offers to add it (missing_paper)
     pids, scores = get_papers().search(q)  # full-text index, see aslite/db.py
     noted = note_matches(q)
     if noted:
@@ -1422,7 +1448,7 @@ def default_context():
     return context
 
 
-RANKS = ('search', 'tags', 'saved', 'unread', 'down', 'cited', 'citing', 'pid', 'time', 'random')
+RANKS = ('search', 'tags', 'saved', 'unread', 'down', 'cited', 'citing', 'references', 'pid', 'time', 'random')
 # rankings that train a model, seconds on a big corpus unless it is cached: the app shows a
 # skeleton of the list meanwhile (static/app/papers.js)
 SLOW_RANKS = ('tags', 'pid')
@@ -1582,7 +1608,7 @@ def _ranked(
             'unindexed': unindexed,
             'n_pos': n_pos,
         }
-    cited = None
+    cited = references = None
     if opt_rank == 'search':
         pids, scores = search_rank(q=opt_q)
     elif opt_rank == 'cited':
@@ -1593,6 +1619,8 @@ def _ranked(
         pids, scores = unread_rank(tags=opt_tags)
     elif opt_rank == 'citing':
         pids, scores = citing_rank(opt_pid)
+    elif opt_rank == 'references':
+        pids, scores, references = references_rank(opt_pid)
     elif opt_rank == 'time':
         pids, scores = time_rank(opt_time_filter, opt_skip_have == 'yes', opt_published, limit)
         opt_time_filter, opt_skip_have, opt_published = '', 'no', False  # done
@@ -1600,7 +1628,7 @@ def _ranked(
         pids, scores = random_rank(opt_time_filter)
         opt_time_filter = ''
 
-    skip_have = opt_skip_have == 'yes' and opt_rank not in ('saved', 'unread', 'down', 'cited', 'citing')
+    skip_have = opt_skip_have == 'yes' and opt_rank not in ('saved', 'unread', 'down', 'cited', 'citing', 'references')
     if opt_time_filter or skip_have or opt_published:
         keep = _filtered(pids, opt_time_filter, skip_have, published=opt_published)
         pids, scores = [pids[i] for i in keep], [scores[i] for i in keep]
@@ -1613,6 +1641,7 @@ def _ranked(
         'unindexed': 0,
         'n_pos': 0,
         'cited': cited,
+        'references': references,
     }
 
 
@@ -1818,13 +1847,15 @@ def ui_list():
         context['n_cited'] = 0
     # what the other lists are, as their page's title
     days = f" of the last {opt_time_filter} days" if opt_time_filter else ''
-    about = get_papers().get_many([opt_pid]).get(opt_pid) if opt_rank in ('pid', 'citing') else None
+    one = context['one'] = one_paper(opt_q) if opt_rank == 'search' else None
+    about = get_papers().get_many([opt_pid]).get(opt_pid) if opt_rank in ('pid', 'citing', 'references') else None
     context['heading'] = {
         'time': 'Newest papers' + (f" (last {opt_time_filter} days)" if opt_time_filter else ''),
         'random': 'Random papers' + days,
-        'search': f'Search: {corrected or opt_q}',
+        'search': f'Search: {corrected or opt_q}' if not one else '',
         'pid': f"Similar to: {about['title']}" if about else 'Similar papers',
         'citing': f"Citing: {about['title']}" if about else 'Citing papers',
+        'references': f"References of: {about['title']}" if about else 'References',
     }.get(opt_rank, '')
     context['gvars'] = {}
     context['gvars']['rank'] = opt_rank
@@ -1855,6 +1886,18 @@ def ui_list():
         notice = (
             "Only papers whose references this site has read (papers its users saved or got in a digest, "
             "and the graph page's), so the paper is likely cited more often than this."
+        )
+    if opt_rank == 'references':
+        info = res['references']
+        n = info['elsewhere']
+        notice = (
+            "This paper's references aren't known here yet. Its graph page reads them (from arXiv, about a minute)."
+            if not info['known'] and not info['read']
+            else "This paper's references couldn't be read from its files."
+            if not info['known']
+            else f"{n} more of its references {'is' if n == 1 else 'are'}n't on this site."
+            if n
+            else ''
         )
     context['notice'] = notice
     context['missing'] = missing_paper(opt_q) if opt_rank == 'search' else None
@@ -2109,6 +2152,7 @@ STAT_LABELS = {
     'list:unread': 'To read',
     'list:cited': 'Cited by a tag',
     'list:citing': 'Papers citing a paper',
+    'list:references': 'Papers a paper cites',
     'fit': 'How well papers fit your tags (search, Rate)',
     'service_worker': 'Offline helper (sw.js)',
     'robots_txt': 'robots.txt',

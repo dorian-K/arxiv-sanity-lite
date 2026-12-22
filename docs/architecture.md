@@ -48,7 +48,7 @@ Nothing slow runs while a page loads. The app shows a page at once and fetches i
 
 ## Navigation
 
-Main flow: navigation is three independent choices: which tag (the chip row, "All tags" = `tags=all`), what (the tabs Recommended `rank=tags` / Saved `rank=saved` / To read `rank=unread` / Doesn't fit `rank=down` / Cited `rank=cited`), and over how long (the time window select, default `FOR_YOU_DAYS`). Users with tags land on All tags → Recommended. Chips keep the current tab and window (`chipUrl()`); other tag links go through `tagUrl()`. Search is its own form, model settings are under "Advanced" on ranking pages only. Importing papers needs a tag.
+Main flow: navigation is three independent choices: which tag (the chip row, "All tags" = `tags=all`), what (the tabs Recommended `rank=tags` / Saved `rank=saved` / To read `rank=unread` / Doesn't fit `rank=down` / Cited `rank=cited`), and over how long (the time window select, default `FOR_YOU_DAYS`). Users with tags land on All tags → Recommended. Chips keep the current tab and window (`chipUrl()`); other tag links go through `tagUrl()`. Search is its own form, model settings are under "Ranking settings" on ranking pages only. Importing papers needs a tag.
 
 ## AI summaries
 

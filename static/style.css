@@ -240,21 +240,26 @@ input:focus, select:focus, .btn:focus-visible, .iconbtn:focus-visible {
 .tools .deltag { color: var(--neg); margin-left: auto; }
 .tools .tagcheck { margin: 0; }
 .tools .tagcheck.card { flex-basis: 100%; order: 10; margin-top: 4px; }
-#options summary { color: var(--link); cursor: pointer; user-select: none; }
-#options[open] {
-    flex-basis: 100%;
-    order: 11;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-}
-#options[open] summary { padding: 8px 14px; border-bottom: 1px solid var(--border); }
-.optsummary { color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* opens a panel: the button itself never moves, its arrow turns */
+.rank-settings { display: inline-flex; align-items: center; gap: 6px; color: var(--link); }
+.rank-settings.on { background: var(--surface-2); border-color: var(--link); }
+.chev { width: 6px; height: 6px; margin: -3px 2px 0 2px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); transition: transform .1s; }
+[aria-expanded="true"] > .chev { margin-top: 3px; transform: rotate(225deg); }
+/* what a button opens (papers.js Reveal): it unfolds in 0.1 s. clip, not hidden: nothing inside may scroll it */
+.reveal { display: grid; grid-template-rows: 1fr; animation: reveal .1s ease-out; }
+.reveal > div { min-width: 0; min-height: 0; }
+.reveal.still { animation: none; }
+@keyframes reveal { from { grid-template-rows: 0fr; opacity: .3; overflow: clip; } to { grid-template-rows: 1fr; opacity: 1; overflow: clip; } }
+@media (prefers-reduced-motion: reduce) { .reveal { animation: none; } .chev { transition: none; } }
 #optgrid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
     gap: 12px;
+    margin-top: 8px;
     padding: 14px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
 }
 #optgrid label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
 
@@ -391,6 +396,7 @@ input:focus, select:focus, .btn:focus-visible, .iconbtn:focus-visible {
 .iconbtn:disabled { opacity: .35; cursor: default; }
 .rate-open { color: var(--tag); }
 .rate-open:hover, .rate-open.on { border-color: var(--tag); }
+[aria-expanded="true"].linkbtn { text-decoration: underline; }
 .rate-open.on { background: var(--tag-soft); }
 .vote-score { font-size: 0.85em; opacity: 0.7; font-variant-numeric: tabular-nums; }
 .digest-old { font-size: 13px; }

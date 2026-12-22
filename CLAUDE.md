@@ -46,6 +46,7 @@ The project is **Arxiv Resanity**, a fork of karpathy's arxiv-sanity-lite; say "
 - Placeholders are skeletons of the coming content, not spinners, and say what they wait for.
 - Every option or filter has a tooltip and a visible hint for touch screens; no badges on things that are plainly clickable; every tag has a visible list of its saved papers.
 - Rating is one "Rate…" button with a row per tag, and the same three verdicts everywhere, digest included: 👍 Fits (+1), 😐 Unsure (0), 👎 Doesn't fit (−1). Use only these names (user: separate save / not for / neutral buttons were confusing).
+- A button that opens something stays where it is and keeps its label, looks like it opens something, and the panel unfolds below in about 0.1 s (`Reveal`), never slower: the site must feel snappy (user).
 - Say a thing once: an acceptance OpenReview confirms is shown from there only, not again from the authors' arXiv comment (user).
 - Cards stay compact: one best tag rather than a list, the "+ note" control in the links row; a note, once there, is always shown (cut with "show more").
 - No line of its own for buttons above a list (user: unnecessary space): the one Compact switch (drawn as a switch) sits at the right end of a line that is there anyway. Share is only on the digest, not on lists or search results (user); a public profile's addresses carry `?u=` and can be copied as they are. Preferences go in the profile and are offered on the card when behavior suggests them.

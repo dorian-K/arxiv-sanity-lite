@@ -3,7 +3,7 @@
 // ranking's settings. every choice changes the address and fetches /ui/list with it
 import { matcher } from 'app/highlight';
 import { html, setShared, useState, useEffect, useRef, useContext, me, api, useData, load, refetch, navigate, withOwner, keepDraft, takeDraft, placeCursor, location, tagRequest, canEdit, Err, useAction, prefetchOnHover, costly } from 'app/lib';
-import { Page, PaperList, Skeleton, ViewSwitch, WordList, TagCheck, ViewBanner, tagUrl, FOR_YOU_DAYS, withMadeTags } from 'app/papers';
+import { Page, Reveal, PaperList, Skeleton, ViewSwitch, WordList, TagCheck, ViewBanner, tagUrl, FOR_YOU_DAYS, withMadeTags } from 'app/papers';
 
 // a page address -> the address of its data
 export const listPath = url => '/ui/list' + url.search;
@@ -126,9 +126,12 @@ const CopyTag = ({ d, g }) => {
     </section>`;
 };
 
-// how the model ranks; every option says what it does, as a tooltip and in a line below it
-const Advanced = ({ g, d }) => {
-    const custom = g.svm_c || g.feats !== 'auto' || g.model !== 'auto' || g.mix !== 'one';
+// how the model ranks; every option says what it does, as a tooltip and in a line below it. its button stays where
+// it is and the form opens under the whole line (user: "Advanced" jumped, and didn't look like it opens a big menu)
+const customRanking = g => Boolean(g.svm_c || g.feats !== 'auto' || g.model !== 'auto' || g.mix !== 'one');
+const SettingsIcon = () => html`<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+    <path d="M4 7h9M19 7h1M4 17h1M11 17h9" /><circle cx="16" cy="7" r="2.6" /><circle cx="8" cy="17" r="2.6" /></svg>`;
+const RankingForm = ({ g, d }) => {
     const submit = e => {
         e.preventDefault();
         const q = new URLSearchParams(new FormData(e.target));
@@ -137,8 +140,6 @@ const Advanced = ({ g, d }) => {
     };
     const feats = g.has_emb ? ['auto', 'tfidf', 'emb', 'concat', 'fusion'] : ['tfidf'];
     return html`
-    <details id="options" open=${custom}>
-        <summary>Advanced</summary>
         <form id="optgrid" onSubmit=${submit}>
             ${['rank', 'pid', 'time_filter', 'skip_have'].map(k => html`<input key=${k} type="hidden" name=${k} value=${g[k]} />`)}
             ${g.rank === 'tags' ? html`
@@ -170,24 +171,28 @@ const Advanced = ({ g, d }) => {
                 <small>${g.eff_feats} + ${g.eff_model} uses ${g.default_c}${g.eff_feats === 'fusion' ? ' (tfidf / emb)' : ''} by default; lower = broader matches</small>
             </label>
             <button type="submit" class="btn">Apply</button>
-        </form>
-    </details>`;
+        </form>`;
 };
 
 // the tools of a ranking: why these papers, how well the tag hangs together, advanced settings
 const Tools = ({ d, g, single, tail }) => {
     const [showWords, setShowWords] = useState(false);
+    const custom = customRanking(g);
+    const [settings, setSettings] = useState(custom);
     return html`
     <div class="tools">
-        ${d.words.length ? html`<button type="button" class="linkbtn" onClick=${() => setShowWords(s => !s)}>
-            ${showWords ? 'hide the words' : 'why these papers?'}</button>` : null}
+        ${d.words.length ? html`<button type="button" class="linkbtn" aria-expanded=${showWords} onClick=${() => setShowWords(s => !s)}
+            title="the words that count most for and against a paper in this ranking">why these papers?</button>` : null}
         ${single ? html`<${TagCheck} tag=${g.tags} />` : null}
         ${single || (g.rank === 'tags' && g.tags === 'all') ? html`<a ...${costly('taggraph', 'tag=' + encodeURIComponent(g.tags) + '&u=' + encodeURIComponent(d.viewing ? d.owner : me.get().user))}
             title="the saved papers on a citation graph: what they build on in common, and what came of them">citation graph of ${single ? 'this tag' : 'all tags'}</a>` : null}
-        <${Advanced} g=${g} d=${d} />
+        <button type="button" class=${'btn btn-small rank-settings' + (settings ? ' on' : '')} aria-expanded=${settings} aria-controls="rankform"
+            onClick=${() => setSettings(s => !s)} title=${'how papers are ranked: features, model, how closely it follows you' + (custom ? ' (changed from the defaults here)' : '')}>
+            <${SettingsIcon} /> Ranking settings${custom ? ' (changed)' : ''}<span class="chev" aria-hidden="true"></span></button>
         ${tail}
     </div>
-    ${showWords && d.words.length ? html`<section id="wordwrap"><${WordList} words=${d.words} desc=${d.words_desc} /></section>` : null}`;
+    ${settings ? html`<${Reveal} key="settings" id="rankform" still=${custom}><${RankingForm} g=${g} d=${d} /></${Reveal}>` : null}
+    ${showWords && d.words.length ? html`<${Reveal} key="words"><section id="wordwrap"><${WordList} words=${d.words} desc=${d.words_desc} /></section></${Reveal}>` : null}`;
 };
 
 const Welcome = ({ d, m }) => {

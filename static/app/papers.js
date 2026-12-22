@@ -22,6 +22,10 @@ const venueNote = p => (p.source === 'arXiv' ? VENUE_NOTE : p.venue_note);
 export const tagUrl = (tag, days = FOR_YOU_DAYS) => '/?rank=tags&tags=' + encodeURIComponent(tag)
     + (days ? '&time_filter=' + days : '') + '&skip_have=yes';
 
+// what a button opens, pushing the page down in a tenth of a second (style.css .reveal; user: brief, the site must
+// feel snappy). closing is at once. still: open from the start, so without it
+export const Reveal = ({ id, still, children }) => html`<div class=${'reveal' + (still ? ' still' : '')} id=${id}><div>${children}</div></div>`;
+
 // what a paper can be rated for a tag, everywhere (the card's Rate panel, the digest, a tag's page; user: three
 // buttons that each asked for a tag were confusing). it is about the tag, not about taste: a great paper can
 // still not fit. one rating per paper and tag, clicking the active one takes it back. score: what the tag's
@@ -89,7 +93,7 @@ const RatePanel = ({ pid, tags, votes, known, at, onRate, onNew, onClose }) => {
     // tags made while the panel is open come last
     const rows = order && [...order, ...tags.filter(t => !order.includes(t))];
     return html`
-        <div class="rate-panel" ref=${panel} role="group" aria-label="rate for your tags" onKeyDown=${e => e.key === 'Escape' && onClose()}>
+        <${Reveal}><div class="rate-panel" ref=${panel} role="group" aria-label="rate for your tags" onKeyDown=${e => e.key === 'Escape' && onClose()}>
             ${tags.length ? html`<div class="rate-legend">Does it fit your tag?<span class="rate-key"> ${VOTES.map(v => v.icon + ' ' + v.name.toLowerCase()).join(' · ')}</span></div>`
             : html`<div class="rate-legend">Name a tag for papers like this one: it is saved there, and new papers are ranked against it.</div>`}
             ${rows ? rows.map(t => html`
@@ -104,7 +108,7 @@ const RatePanel = ({ pid, tags, votes, known, at, onRate, onNew, onClose }) => {
                 <button type="submit" class="btn btn-small" disabled=${!value.trim()} title="make the tag, with this paper as its first 👍">Add</button>
                 <button type="button" class="btn btn-small" onClick=${onClose}>Close</button>
             </form>
-        </div>`;
+        </div></${Reveal}>`;
 };
 
 // a card's thumbnail, enlarged: one <dialog> for the page, closed by Escape or any click. It opens

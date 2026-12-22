@@ -471,7 +471,7 @@ export const ListPage = () => {
     exact.delete('page_number');
     const pageNo = parseInt(g.page_number, 10);
     const tools = SLOW_RANKS.includes(g.rank);
-    const views = html`<${ViewSwitch} share=${g.rank !== 'search' && Boolean(m.user || d.viewing)} />`;
+    const views = html`<${ViewSwitch} />`;
     const goPage = n => {
         const q = new URLSearchParams(url.search);
         q.set('page_number', n);

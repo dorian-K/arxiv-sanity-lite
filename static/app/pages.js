@@ -1,6 +1,6 @@
 // the digest, one paper's words, the stats and the text pages (about, privacy, imprint)
 import { html, setShared, me, api, useData, location, canEdit, Err, useAction, LoadError, costly, navigate } from 'app/lib';
-import { Page, ViewSwitch, DigestSections, WordList, ViewBanner, withMadeTags } from 'app/papers';
+import { Page, Authors, ViewSwitch, DigestSections, WordList, ViewBanner, withMadeTags } from 'app/papers';
 import { MathText } from 'app/math';
 
 // -----------------------------------------------------------------------------
@@ -55,11 +55,11 @@ export const DigestPage = () => {
                     No digest yet. It's made every week when the emails go out
                     (add your email on your <a href="/profile">profile</a>), or right now:
                 </p>`}
-                ${editable ? html`<button type="button" class="btn" disabled=${state.busy} onClick=${make}>
-                    ${d.digest_time ? 'Make a fresh one' : 'Make my digest'}</button>` : null}`}
+                <div class="headline">${editable ? html`<button type="button" class="btn" disabled=${state.busy} onClick=${make}>
+                    ${d.digest_time ? 'Make a fresh one' : 'Make my digest'}</button>` : null}
+                ${d.sections.length ? html`<${ViewSwitch} share=${true} />` : null}</div>`}
             </section>
             ${d.sections.length ? html`
-            <${ViewSwitch} share=${true} />
             <${DigestSections} sections=${d.sections} key=${dataPath + d.digest_time + ':' + kept} />` : null}
         </div>
     </${Page.Provider}>`;
@@ -77,7 +77,7 @@ export const InspectPage = () => {
     <div id="wrap">
         <article class="rel_paper">
             <h2 class="rel_title"><a href=${p.url}><${MathText} text=${p.title} /></a></h2>
-            <div class="rel_authors">${p.authors}</div>
+            <${Authors} p=${p} />
             <div class="rel_meta">
                 <span class="rel_time">${p.time}</span>
                 <span class="rel_tags">${p.tags}</span>

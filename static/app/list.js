@@ -56,7 +56,8 @@ const PubFilter = ({ g }) => html`
 const WINDOWS = [['7', 'last 7 days'], ['30', 'last 30 days'], ['365', 'last year'], ['', 'any time']];
 
 // the page of one tag (or of all): what (tabs), over how long, and how it is shown
-const TagHead = ({ d, g, editable }) => {
+// (tail: the view switch, where no tools line follows to hold it)
+const TagHead = ({ d, g, editable, tail }) => {
     const all = g.tags === 'all';
     const where = all ? '' : ' to ' + g.tags;
     const q = '&tags=' + encodeURIComponent(g.tags) + (g.published ? '&published=yes' : '');
@@ -88,9 +89,8 @@ const TagHead = ({ d, g, editable }) => {
                     ${windows.map(([v, label]) => html`<option key=${v} value=${v}>${label}</option>`)}
                 </select>
             </label>` : null}
-            <${PubFilter} g=${g} />
         </div>
-        <p class="muted">
+        <div class="headline"><p class="muted">
             ${g.rank === 'tags' ? (all && g.mix === 'turns' ? 'Each of your tags picks its best papers in turn; the label on a paper says which.'
                 : all ? 'Ranked by how well they match all ' + d.n_saved + ' papers you saved.'
                 : 'Ranked by how well they match the ' + d.n_saved + ' papers you saved here.' + (mine ? ' 👍 / 👎 teach it what you want.' : ''))
@@ -98,7 +98,7 @@ const TagHead = ({ d, g, editable }) => {
             : g.rank === 'cited' ? 'Papers that the papers you saved' + where + ' cite, the ones most of them cite first; the ones you saved are left out.'
             : g.rank === 'down' ? "Rated 👎 doesn't fit for " + (all ? 'one of your tags' : 'this tag') + ': only that tag learns from them and leaves them out.' + (mine ? ' Click the tag on a card to change it.' : '')
             : 'Newest first.'}
-        </p>
+        </p><${PubFilter} g=${g} />${tail}</div>
     </section>`;
 };
 
@@ -175,7 +175,7 @@ const Advanced = ({ g, d }) => {
 };
 
 // the tools of a ranking: why these papers, how well the tag hangs together, advanced settings
-const Tools = ({ d, g, single }) => {
+const Tools = ({ d, g, single, tail }) => {
     const [showWords, setShowWords] = useState(false);
     return html`
     <div class="tools">
@@ -185,6 +185,7 @@ const Tools = ({ d, g, single }) => {
         ${single || (g.rank === 'tags' && g.tags === 'all') ? html`<a ...${costly('taggraph', 'tag=' + encodeURIComponent(g.tags) + '&u=' + encodeURIComponent(d.viewing ? d.owner : me.get().user))}
             title="the saved papers on a citation graph: what they build on in common, and what came of them">citation graph of ${single ? 'this tag' : 'all tags'}</a>` : null}
         <${Advanced} g=${g} d=${d} />
+        ${tail}
     </div>
     ${showWords && d.words.length ? html`<section id="wordwrap"><${WordList} words=${d.words} desc=${d.words_desc} /></section>` : null}`;
 };
@@ -321,7 +322,7 @@ const Search = ({ q, d }) => {
         <span class="qbox">
             <input name="q" type="search" id="qfield" ref=${field} value=${value} onInput=${e => type(e.target.value)}
                    placeholder="Search, or paste a paper's link…" aria-label="search" autocomplete="off"
-                   title=${FINE ? 'search titles, authors and abstracts; results come as you type (' + keys + ' or / to jump here)' : 'search titles, authors and abstracts'}
+                   title=${FINE ? 'search titles, authors and abstracts, or author:"First Last" for one author; results come as you type (' + keys + ' or / to jump here)' : 'search titles, authors and abstracts, or author:"First Last" for one author'}
                    aria-keyshortcuts=${MAC ? 'Meta+K /' : 'Control+K /'} />
             ${FINE ? html`<kbd class="qkeys" aria-hidden="true" title=${'press ' + keys + ' (or /) anywhere on the page to jump to the search'}>${keys}</kbd>` : null}
         </span>
@@ -420,6 +421,7 @@ const AroundPaper = ({ one }) => {
     }, []);
     const label = (rank, name) => (rank === 'pid' || one[rank] === null ? name : `${name} (${one[rank]})`);
     if (narrow) return html`<div class="around">
+        <${ViewSwitch} />
         ${AROUND.map(([rank, name, title]) => {
             const on = open.includes(rank);
             return html`<section key=${rank}>
@@ -429,10 +431,10 @@ const AroundPaper = ({ one }) => {
             </section>`;
         })}</div>`;
     return html`<div class="around">
-        <div class="tabs" role="tablist" aria-label="around this paper">
+        <div class="tabrow"><div class="tabs" role="tablist" aria-label="around this paper">
             ${AROUND.map(([rank, name, title]) => html`<button key=${rank} type="button" role="tab" aria-selected=${tab === rank} title=${title}
                 class=${tab === rank ? 'active' : ''} onClick=${() => setTab(rank)}>${label(rank, name)}</button>`)}
-        </div>
+        </div><${ViewSwitch} /></div>
         <div role="tabpanel"><${AroundList} key=${tab} rank=${tab} pid=${one.pid} /></div>
     </div>`;
 };
@@ -468,6 +470,8 @@ export const ListPage = () => {
     exact.set('exact', 'yes');
     exact.delete('page_number');
     const pageNo = parseInt(g.page_number, 10);
+    const tools = SLOW_RANKS.includes(g.rank);
+    const views = html`<${ViewSwitch} share=${g.rank !== 'search' && Boolean(m.user || d.viewing)} />`;
     const goPage = n => {
         const q = new URLSearchParams(url.search);
         q.set('page_number', n);
@@ -479,11 +483,11 @@ export const ListPage = () => {
         <${Welcome} d=${d} m=${m} />
         <${Search} key="search" q=${g.search_query} d=${d} />
         ${d.tags.length ? html`<${TagList} tags=${d.tags} g=${g} d=${d} />` : null}
-        ${d.tag_view ? html`<${TagHead} d=${d} g=${g} editable=${editable} />` : d.heading ? html`
-        <section id="taghead"><h1>${d.heading}</h1><${PubFilter} g=${g} /></section>` : null}
+        ${d.tag_view ? html`<${TagHead} d=${d} g=${g} editable=${editable} tail=${tools ? null : views} />` : d.heading ? html`
+        <section id="taghead"><h1>${d.heading}</h1>
+            <div class="headline"><${PubFilter} g=${g} />${tools ? null : views}</div></section>` : null}
         ${d.tag_view && d.viewing && g.tags !== 'all' && userTags.includes(g.tags) ? html`<${CopyTag} d=${d} g=${g} key=${g.tags} />` : null}
-        ${SLOW_RANKS.includes(g.rank) ? html`<${Tools} d=${d} g=${g} single=${single} key=${dataPath} />` : null}
-        ${d.one && !d.papers.length ? null : html`<${ViewSwitch} share=${g.rank !== 'search' && Boolean(m.user || d.viewing)} />`}
+        ${tools ? html`<${Tools} d=${d} g=${g} single=${single} tail=${views} key=${dataPath} />` : null}
         <section id="wrap" class=${loading && !slow ? 'stale' : ''}>
             ${slow ? html`<${Skeleton} caption=${waitingFor(url)} />` : html`
             ${error ? html`<div class="empty"><span class="form-error">${error}</span>

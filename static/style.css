@@ -326,7 +326,7 @@ input:focus, select:focus, .btn:focus-visible, .iconbtn:focus-visible {
 /* ---------------------------------------------------------------------------
    papers */
 
-#wrap { margin-top: 16px; }
+#wrap { margin-top: 10px; }
 .rel_papers { display: flex; flex-direction: column; gap: 12px; }
 .empty { padding: 40px 0; text-align: center; color: var(--muted); }
 
@@ -360,6 +360,8 @@ input:focus, select:focus, .btn:focus-visible, .iconbtn:focus-visible {
 .rel_title a { color: var(--text); }
 .rel_title a:hover { color: var(--accent); text-decoration: none; }
 
+.rel_authors a { color: inherit; cursor: pointer; }
+.rel_authors a:hover { color: var(--link); }
 .rel_authors {
     margin-top: 4px;
     font-size: 14px;
@@ -603,7 +605,7 @@ textarea.form-control {
 .digest-section.folded { margin-top: 16px; }
 .digest-more { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-top: 10px; font-size: 14px; }
 .ratebtns { display: inline-flex; flex-wrap: wrap; gap: 6px; }
-.quickvote { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.quickvote { display: inline-flex; flex-wrap: wrap; gap: 8px; margin-right: 6px; }
 .vote-like.on { color: var(--tag); background: var(--tag-soft); border-color: var(--tag); }
 .vote-seen.on { color: var(--text); background: var(--surface-2); border-color: var(--muted); }
 .vote-down.on { color: var(--neg); background: var(--neg-soft); border-color: var(--neg); }
@@ -736,9 +738,12 @@ details.danger form { margin-top: 10px; }
 /* ---------------------------------------------------------------------------
    cards or titles only */
 
-#viewswitch { display: flex; justify-content: flex-end; gap: 4px; margin-top: 12px; }
-#viewswitch .btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
-#viewswitch + #wrap, #viewswitch + #digestwrap { margin-top: 8px; }
+.viewswitch { display: flex; gap: 4px; margin-left: auto; }
+.viewswitch .btn[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+@media (max-width: 720px) { .share-word { display: none; } } /* so it fits beside the filter */
+/* a line of text or a filter, with what belongs to it at its right end */
+.headline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin-top: 8px; }
+#taghead .headline p { flex: 1 1 300px; margin: 0; }
 
 .rel_papers:has(.rel_compact) { gap: 0; }
 .rel_paper.rel_compact {
@@ -812,7 +817,8 @@ details.danger form { margin-top: 10px; }
 .quickvote { align-items: center; }
 .quickvote-tag { font-size: 13px; color: var(--muted); }
 .tabrow { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--border); }
-.tabrow .tabs { border-bottom: 0; }
+.tabrow .tabs { border-bottom: 0; margin-bottom: -1px; }
+.tabrow .tabs a, .tabrow .tabs button { margin-bottom: 0; } /* the row's line under it: .tabs scrolls, so it would cut a tab reaching over its edge */
 .window select { padding: 4px 8px; font-size: 14px; margin-bottom: 4px; }
 #tagcheckwrap { display: contents; }
 #taghead h1 .deltag { margin-left: 10px; font-size: 13px; font-weight: normal; color: var(--neg); vertical-align: middle; }
@@ -821,7 +827,7 @@ details.danger form { margin-top: 10px; }
 .tabs a, .tabs button { white-space: nowrap; }
 /* a paper found by its link: a line, then what is around it */
 .around { margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--border); }
-.around .tabs { margin-bottom: 14px; }
+.around .tabrow { align-items: center; margin-bottom: 14px; }
 .around h2 { margin: 0; font-size: 16px; }
 .around-fold { width: 100%; min-height: 44px; padding: 0; font: inherit; text-align: left; color: var(--text); background: none; border: 0; cursor: pointer; }
 .around-more { text-align: center; }
@@ -834,8 +840,6 @@ details.danger form { margin-top: 10px; }
 .pubfilter { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; color: var(--muted); cursor: pointer; white-space: nowrap; }
 .pubfilter input { margin: 0; accent-color: var(--accent); }
 .tabrow .tabs { margin-right: auto; }
-.tabrow .pubfilter { margin: 0 0 8px 8px; }
-#taghead h1 + .pubfilter { margin-top: 4px; }
 .rel_venue { margin: 2px 0 4px; font-size: 13px; color: var(--ok); }
 .rel_venue_c { flex: none; font-size: 13px; color: var(--ok); cursor: help; }
 .rel_venue { cursor: help; }

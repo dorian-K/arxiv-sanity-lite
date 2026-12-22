@@ -235,3 +235,34 @@ def test_searches_made_ahead_match_the_index(corpus):
         assert max(abs(ours[p] - theirs[p]) / theirs[p] for p in ours) < 1e-12
         assert pdb._shared(['paper', 'vision'], 2000) is None  # one word only
         pdb.warm_new_papers()
+
+
+def test_author_search_is_by_whole_names(tmp_path):
+    """author:"Song Han" (the authors on a card link to it): the words in one author's name, not across two"""
+    from aslite import db
+
+    con = db.PapersDB(str(tmp_path / 'p.sqlite'))
+    who = [
+        ['Song Han', 'Ann Lee'],
+        ['Yifan Han', 'Song Li'],
+        ['Aidan N. Gomez'],
+        ['Aidan Gomez', 'Song Han'],
+        ['Bernhard Schölkopf'],
+    ]
+    rows = [
+        {'_id': f'2601.0000{i}', '_idv': f'2601.0000{i}v1', '_version': 1, '_time': 100.0 + i, '_time_str': '', 'published': '',
+         'title': 'Pruning nets' if i == 0 else 'Other', 'summary': 'Song Han is thanked', 'authors': [{'name': n} for n in names],
+         'tags': [{'term': 'cs.LG'}], 'arxiv_comment': '', 'arxiv_journal_ref': ''}
+        for i, names in enumerate(who)
+    ]  # fmt: skip
+    con.upsert(rows)
+    find = lambda q: [int(p[-1]) for p in con.search_authors(*db.split_authors(q))[0]]
+    assert find('author:"Song Han"') == [3, 0]  # newest first
+    assert find('author:"Song Han" pruning') == [0] and find('pruning AUTHOR:han author:"ann lee"') == [0]
+    assert (
+        sorted(find('author:"Aidan N. Gomez"')) == sorted(find('author:"aidan gom')) == [2, 3]
+    )  # an initial, half a name
+    assert find('author:"A. Gomez"') == [3, 2] and find('author:gomez') == [3, 2]
+    assert find('author:"Song Ha"') == [] and find('au:scholkopf') == [4]
+    assert db.split_authors('author: "" the author of x') == ([], 'the author of x')
+    assert db.split_authors('coauthor:x')[0] == []

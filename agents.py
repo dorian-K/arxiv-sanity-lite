@@ -197,7 +197,8 @@ def _top(pct):
     """Full-text search over titles, authors and abstracts, and (with a token) the user's own notes:
     papers whose note has every word come first. Every word must match (word prefixes count),
     falling back to any word when few papers have them all; best match first. For "papers like
-    these", rank_like is much better.""",
+    these", rank_like is much better. author:"First Last" finds papers by an author (newest first), also
+    together with words.""",
     {
         'query': {'type': 'string', 'maxLength': 500},
         'days': DAYS,

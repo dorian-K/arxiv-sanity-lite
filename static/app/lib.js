@@ -409,6 +409,7 @@ export function pageReady() {
 // every card), so they still find all the content without the costly paths
 const GO = {
     similar: id => '/?rank=pid&pid=' + id, graph: id => '/graph?pid=' + id, citing: id => '/?rank=citing&pid=' + id,
+    author: name => '/?q=' + encodeURIComponent('author:"' + name + '"'),
     taggraph: q => '/graph?' + q, // q: tag=<tag>[&u=<owner>], url-encoded (no spaces)
 };
 const arm = e => {

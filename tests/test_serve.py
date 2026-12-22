@@ -1421,3 +1421,12 @@ def test_alike_papers_with_the_rough_pass_like_without(features):
             p = f['pids'][i]
             skip = set(f['pids'][i + 1 : i + 6])
             assert serve.ghosts(f, p, skip) == serve.ghosts(full, p, skip)
+
+
+def test_author_search_page(client, corpus):
+    p = next(iter(corpus.values()))
+    name = p['authors'][0]['name']
+    d = client.get('/ui/list', query_string={'q': f'author:"{name}"'}).get_json()
+    assert p['_id'] in [x['id'] for x in d['papers']] and all(name in x['authors'] for x in d['papers'])
+    assert d['gvars']['corrected'] == '' and 'same name' in d['notice']
+    assert [w for w, _ in d['gvars']['highlight']] == name.lower().split()

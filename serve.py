@@ -1394,6 +1394,8 @@ def search_highlight(q):
     """
     if not q or find_paper_id(q):
         return []
+    authors, q = db.split_authors(q)  # author:"Song Han" gpu marks song, han and gpu
+    q = ' '.join([w for words, _ in authors for w in words] + [q])
     return [[w, w in ENGLISH_STOP_WORDS] for w in re.findall(r'\w+', q.lower())[:8]]
 
 
@@ -1401,6 +1403,9 @@ def search_rank(q: str = ''):
     """(pids, scores) of a search: the papers whose note matches first (note_matches), then the full-text index's"""
     if not q:
         return [], []  # no query? no results
+    authors, rest = db.split_authors(q)
+    if authors:
+        return get_papers().search_authors(authors, rest)
     # a paper's link or id in the query: show that paper first
     pid = find_paper_id(q)
     if pid and len(q.split()) == 1:  # just a link or id: that paper alone, with what is around it (one_paper), or
@@ -1720,6 +1725,7 @@ def ui_list():
         and opt_q
         and request.args.get('exact') != 'yes'
         and not find_paper_id(opt_q)
+        and not db.split_authors(opt_q)[0]  # names aren't typos
         and not note_matches(opt_q)  # a word of the user's own notes is no typo
     ):
         try:
@@ -1852,7 +1858,7 @@ def ui_list():
     context['heading'] = {
         'time': 'Newest papers' + (f" (last {opt_time_filter} days)" if opt_time_filter else ''),
         'random': 'Random papers' + days,
-        'search': f'Search: {corrected or opt_q}' if not one else '',
+        'search': '' if one else f'Search: {corrected or opt_q}',
         'pid': f"Similar to: {about['title']}" if about else 'Similar papers',
         'citing': f"Citing: {about['title']}" if about else 'Citing papers',
         'references': f"References of: {about['title']}" if about else 'References',
@@ -1899,6 +1905,8 @@ def ui_list():
             if n
             else ''
         )
+    if opt_rank == 'search' and res['pids'] and db.split_authors(opt_q)[0]:
+        notice = 'Found by name, so papers of others with the same name may be among them.'
     context['notice'] = notice
     context['missing'] = missing_paper(opt_q) if opt_rank == 'search' else None
     context['for_you_days'] = FOR_YOU_DAYS

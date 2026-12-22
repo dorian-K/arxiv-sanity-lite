@@ -159,6 +159,7 @@ SEARCH_WEIGHTS = (20.0, 10.0, 1.0)
 # prefix match or the sort), so a common word costs 0.1-0.6 s on 650k papers however the query is written,
 # and serve.py asks again for the same words whenever its own cache key moves (a vote, another time window,
 # another user). keyed by the database files' state, emptied by this process's writes, and short-lived
+AUTHOR_MAX = 8000  # papers looked at for an author's name (a common surname alone has more: the latest added)
 SEARCH_CACHE_SIZE = 32  # ~200 kB each at the full limit
 SEARCH_CACHE_TTL = 600
 _search_cache = OrderedDict()
@@ -203,6 +204,34 @@ def _fts_tokens(text):
     """the words FTS5's unicode61 tokenizer (remove_diacritics 2) makes of text"""
     text = unicodedata.normalize('NFKD', (text or '').lower())
     return _FTS_TOKEN.findall(''.join(c for c in text if not unicodedata.combining(c)))
+
+
+# author:"Song Han", author:han or au:han in a search: papers by that author. a closed quote is the whole
+# name; without one the last word may be a beginning (a search goes out while it is typed)
+_AUTHOR = re.compile(r'(?<!\w)(?:authors?|au):\s*(?:"([^"]*)("|$)|([^\s"]+))', re.I)
+
+
+def split_authors(q):
+    """([(name's words, whether complete)], the rest of the query) of a search with author:... in it"""
+    names = []
+    for m in _AUTHOR.finditer(q):
+        words = _fts_tokens((m.group(1) if m.group(3) is None else m.group(3)).replace('_', ' '))
+        if words:
+            names.append((words, bool(m.group(2))))
+    return names, ' '.join(_AUTHOR.sub(' ', q).split())
+
+
+def _is_author(want, whole, name):
+    """whether an author's name has these words in this order: 'aidan gomez' is Aidan N. Gomez too, and 'aidan n gomez'
+    Aidan Gomez (initials count only beside a single longer word: 'j smith')"""
+    if sum(len(w) > 1 for w in want) > 1:
+        want = [w for w in want if len(w) > 1]
+    have = iter(_fts_tokens(name))
+    for i, w in enumerate(want):
+        start = len(w) == 1 or (not whole and i == len(want) - 1)
+        if not any(h.startswith(w) if start else h == w for h in have):
+            return False
+    return True
 
 
 def _bm25(freq, length, nrow, avgdl, nhit):
@@ -498,6 +527,46 @@ class PapersDB:
             while len(_search_cache) > SEARCH_CACHE_SIZE:
                 _search_cache.popitem(last=False)
         return pids, scores
+
+    def search_authors(self, authors, words='', limit=2000):
+        """
+        (pids, scores) of the papers by all of these authors (split_authors), the newest first, or with words the
+        best match for them. the index finds papers with the name's words among their authors, and the names
+        themselves decide: 'Han Song' isn't by the authors 'Yifan Han, Song Li'
+        """
+        from sklearn.feature_extraction.text import ENGLISH_STOP_WORDS
+
+        parts = []
+        for want, whole in authors:
+            long = [w for w in want if len(w) > 1] or want
+            open_end = not whole and (len(want) > 1 or len(want[0]) >= 3)
+            terms = [f'"{w}"*' if len(w) == 1 or (open_end and w == want[-1]) else f'"{w}"' for w in long]
+            # near each other: far fewer papers to check than with the words anywhere among the authors
+            parts.append('authors : ' + (f'NEAR({" ".join(terms)}, 4)' if len(terms) > 1 else terms[0]))
+        words = [w for w in re.findall(r'\w+', words.lower()) if w not in ENGLISH_STOP_WORDS]
+        match = ' AND '.join([f'({p})' for p in parts] + self._terms(words))
+        if words:
+            rows = self._run(match, AUTHOR_MAX)
+            names = {}
+            for i in range(0, len(rows), 500):
+                chunk = [r[0] for r in rows[i : i + 500]]
+                q = 'SELECT id, authors FROM papers WHERE id IN (%s)' % ','.join('?' * len(chunk))
+                names.update(self.con.execute(q, chunk))
+            rows = [(p, names.get(p, '[]'), sc) for p, sc in rows]
+        else:
+            rows = self.con.execute(
+                'SELECT p.id, p.authors, p.time FROM (SELECT rowid AS r FROM papers_fts WHERE papers_fts MATCH ? '
+                'ORDER BY rowid DESC LIMIT ?) JOIN papers p ON p.n = r ORDER BY p.time DESC',
+                (match, AUTHOR_MAX),
+            )
+        out = []
+        for pid, names, sc in rows:
+            names = json.loads(names)
+            if all(any(_is_author(want, whole, n) for n in names) for want, whole in authors):
+                out.append((pid, float(sc)))
+                if len(out) == limit:
+                    break
+        return [p for p, _ in out], [sc for _, sc in out]
 
     @staticmethod
     def _terms(words):

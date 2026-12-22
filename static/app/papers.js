@@ -334,6 +334,35 @@ const ShareLink = ({ p }) => {
         ${done || (SHARES ? 'share' : 'copy link')}</button>`;
 };
 
+// the authors, each a link to their papers here (user), without an address until it's pointed at (costly()). only
+// the first ones of a long list: two lines show. a "Jr." belongs to the name before it
+const AUTHORS_LINKED = 40;
+export const Authors = ({ p, hl }) => {
+    const names = p.authors.split(', ').reduce((l, n) => {
+        if (l.length && /^(jr|sr|ii|iii|iv)\.?$/i.test(n)) l[l.length - 1] += ', ' + n; else l.push(n);
+        return l;
+    }, []);
+    const rest = names.slice(AUTHORS_LINKED);
+    return html`<div class="rel_authors" ref=${el => mark(el, hl)}>${names.slice(0, AUTHORS_LINKED).map((n, i) => html`${i ? ', ' : ''}<a key=${i}
+        ...${costly('author', n)} tabIndex=${-1} title=${'papers by ' + n}>${n}</a>`)}${rest.length ? ', ' + rest.join(', ') : ''}</div>`;
+};
+
+// whether the venue the authors name on arXiv is the one OpenReview says accepted the paper: then only that,
+// the checked one, is shown (user). workshops are told from their conference, and years must agree if given
+const VENUE_NAMES = [[/international conference on learning representations/i, 'ICLR'], [/international conference on machine learning/i, 'ICML'],
+    [/neural information processing systems|\bnips\b/i, 'NeurIPS']];
+const confirmed = p => ((p.review && p.review.matches) || []).some(s => {
+    if (s.status !== 'accepted' || !p.venue) return false;
+    const said = VENUE_NAMES.reduce((t, [re, name]) => t.replace(re, name), p.venue).toLowerCase();
+    const [org, year] = s.venue.toLowerCase().split(' ');
+    const years = said.match(/\b(19|20)\d\d\b/g) || said.match(/'\d\d\b/g);
+    const shop = t => /workshop/i.test(t);
+    return new RegExp('(?<![a-z])' + org.replace(/[^a-z0-9]/g, '.') + '(?![a-z])').test(said)
+        && (!years || !year || years.some(y => year.endsWith(y.replace("'", '')))) && shop(said) === shop((s.venue_full || '') + s.venue);
+});
+// "oral", "spotlight": worth keeping when the authors' own line goes
+const honor = s => { const m = s.status === 'accepted' && /\b(oral|spotlight)\b/i.exec((s.decision || '') + ' ' + (s.venue_full || '')); return m ? ' (' + m[1].toLowerCase() + ')' : ''; };
+
 // where the paper stands on OpenReview (openreview_ingest.py): one line, the submission with reviews first (serve.py
 // _review_order), the paper's other submissions after it with their own ratings
 const REVIEW_STATUS = { review: 'Under review at', accepted: 'Accepted at', rejected: 'Rejected at', withdrawn: 'Withdrawn from', 'desk rejected': 'Desk rejected at' };
@@ -343,7 +372,7 @@ const Review = ({ r }) => {
     const [s, ...older] = r.matches;
     return html`<div class=${'rel_review st-' + s.status.replace(' ', '-')}>
         <a href=${s.url} title=${'on OpenReview: ' + (s.venue_full || s.venue) + (s.decision ? ' (' + s.decision + ')' : '') + ', checked ' + checkedOn(r)}>
-            ${REVIEW_STATUS[s.status] || ''} ${s.venue}</a>
+            ${s.status === 'accepted' ? '✓ ' : ''}${REVIEW_STATUS[s.status] || ''} ${s.venue}${honor(s)}</a>
         ${s.ratings.length ? html` <span class="rel_ratings" title="the reviewers' ratings, as public on OpenReview (the venue's own scale; OpenReview, CC BY 4.0)">
             · ratings ${s.ratings.join(', ')} (avg ${avg(s.ratings)})</span>`
         : s.status === 'review' ? html` <span class="rel_ratings">· no reviews public yet</span>` : null}
@@ -370,6 +399,7 @@ export const Paper = ({ paper: p, quickTag, tagFit, full }) => {
     const compactView = view.use() === 'compact' && !full;
     const ai = useAiSummary(p);
     const found = p.review && p.review.matches.length ? p.review : null;
+    const venue = confirmed(p) ? '' : p.venue;
     const aboutTab = about.use();
     const [chosenTab, setChosenTab] = useState(null);
     const [askDefault, setAskDefault] = useState(false);
@@ -455,8 +485,8 @@ export const Paper = ({ paper: p, quickTag, tagFit, full }) => {
             <a class="rel_title_c" href=${p.url}><${MathText} text=${p.title} hl=${hl} /></a>
             ${utags.length ? html`<span class="rel_saved" title=${'saved to ' + utags.join(', ')}>★</span>` : null}
             ${note ? html`<span class="rel_note_c" title=${'your note: ' + plainText(note)}>✎ ${plainText(note)}</span>` : null}
-            ${p.venue ? html`<span class="rel_venue_c" title=${p.venue + ' (' + venueNote(p) + ')'}>✓</span>` : null}
-            ${found ? html`<span class="rel_venue_c" title=${(REVIEW_STATUS[found.matches[0].status] || '') + ' ' + found.matches[0].venue + ' (OpenReview)'}>📝</span>` : null}
+            ${venue ? html`<span class="rel_venue_c" title=${p.venue + ' (' + venueNote(p) + ')'}>✓</span>` : null}
+            ${found ? html`<span class="rel_venue_c" title=${(REVIEW_STATUS[found.matches[0].status] || '') + ' ' + found.matches[0].venue + ' (OpenReview)'}>${found.matches[0].status === 'accepted' ? '✓' : '📝'}</span>` : null}
             <span class="rel_time">${p.time}</span>
             ${readBox}
             ${canEdit && quickTag ? html`<${RateButtons} tag=${quickTag} vote=${state} onRate=${v => onRate(quickTag, v)} compact />` : null}
@@ -479,18 +509,17 @@ export const Paper = ({ paper: p, quickTag, tagFit, full }) => {
              title="where this paper lands when the tag's other papers rank it (it isn't used to train that model)">
             ${fit > ho.misfit ? "doesn't fit " + ho.tag + ' well: ' : 'fits ' + ho.tag + ': '}${fmtPct(fit)} when held out
         </div>` : null}
-        <div class="rel_authors" ref=${el => mark(el, hl)}>${p.authors}</div>
+        ${page.rank === 'offline' ? html`<div class="rel_authors" ref=${el => mark(el, hl)}>${p.authors}</div>` : html`<${Authors} p=${p} hl=${hl} />`}
         <div class="rel_meta">
             <span class="rel_time">${p.time}</span>
             <span class="rel_tags">${p.tags}</span>
         </div>
-        ${p.venue ? html`<div class="rel_venue" title=${venueNote(p)[0].toUpperCase() + venueNote(p).slice(1)}>✓ ${p.venue} <span class="rel_venue_note">(${p.venue_note})</span></div>` : null}
+        ${venue ? html`<div class="rel_venue" title=${venueNote(p)[0].toUpperCase() + venueNote(p).slice(1)}>✓ ${p.venue} <span class="rel_venue_note">(${p.venue_note})</span></div>` : null}
         ${found ? html`<${Review} r=${found} />` : null}
-        ${canEdit && quickTag ? html`
-        <div class="quickvote"><span class="quickvote-tag">${quickTag}:</span>
-            <${RateButtons} tag=${quickTag} vote=${state} onRate=${v => onRate(quickTag, v)} /></div>` : null}
         ${canEdit ? html`
         <div class="rel_utags">
+            ${quickTag ? html`<span class="quickvote"><span class="quickvote-tag">${quickTag}:</span>
+                <${RateButtons} tag=${quickTag} vote=${state} onRate=${v => onRate(quickTag, v)} /></span>` : null}
             <button type="button" ref=${rateBtn} class=${'btn btn-small rate-open' + (panel ? ' on' : '')} aria-expanded=${Boolean(panel)}
                     onClick=${() => setPanel(x => (x ? null : {}))}
                     title="say which of your tags it fits (👍 saves it there), which it doesn't, or make a new tag">${quickTag ? 'Rate for other tags…' : 'Rate…'}</button>
@@ -606,8 +635,8 @@ export const Skeleton = ({ count, caption }) => {
     </div>`;
 };
 
-// cards with everything, or one line per paper (remembered in this browser); Share copies a link
-// to the page that others can open, if the profile is public
+// Compact: one line per paper instead of cards (remembered in this browser); Share copies a link to the page that
+// others can open, if the profile is public. at the right end of a line the page has anyway, never on its own (user)
 export const ViewSwitch = ({ share }) => {
     const mode = view.use();
     const [copied, setCopied] = useState(false);
@@ -627,13 +656,11 @@ export const ViewSwitch = ({ share }) => {
         else window.prompt('Copy this link:', url.href);
     };
     return html`
-    <div id="viewswitch" role="group" aria-label="view">
-        ${share ? html`<button type="button" class="btn btn-small" onClick=${doShare}
-                title="copy a link to this page that others can open">${copied ? '✓ Link copied' : '🔗 Share'}</button>` : null}
-        <button type="button" class="btn btn-small" aria-pressed=${mode === 'cards'} onClick=${() => setView('cards')}
-                title="Title, authors, abstract and buttons">Cards</button>
-        <button type="button" class="btn btn-small" aria-pressed=${mode === 'compact'} onClick=${() => setView('compact')}
-                title="One line per paper; ▸ opens one">Titles only</button>
+    <div class="viewswitch">
+        ${share ? html`<button type="button" class="btn btn-small" onClick=${doShare} aria-label="share"
+                title="copy a link to this page that others can open">${copied ? '✓ Link copied' : html`🔗<span class="share-word"> Share</span>`}</button>` : null}
+        <button type="button" class="btn btn-small" aria-pressed=${mode === 'compact'} onClick=${() => setView(mode === 'compact' ? 'cards' : 'compact')}
+                title=${mode === 'compact' ? 'show each paper as a card again' : 'one line per paper, only its title; ▸ opens one'}>Compact</button>
     </div>`;
 };
 

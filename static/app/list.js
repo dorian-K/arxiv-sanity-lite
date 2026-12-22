@@ -483,7 +483,7 @@ export const ListPage = () => {
         <section id="taghead"><h1>${d.heading}</h1><${PubFilter} g=${g} /></section>` : null}
         ${d.tag_view && d.viewing && g.tags !== 'all' && userTags.includes(g.tags) ? html`<${CopyTag} d=${d} g=${g} key=${g.tags} />` : null}
         ${SLOW_RANKS.includes(g.rank) ? html`<${Tools} d=${d} g=${g} single=${single} key=${dataPath} />` : null}
-        ${d.one && !d.papers.length ? null : html`<${ViewSwitch} share=${Boolean(m.user || d.viewing)} />`}
+        ${d.one && !d.papers.length ? null : html`<${ViewSwitch} share=${g.rank !== 'search' && Boolean(m.user || d.viewing)} />`}
         <section id="wrap" class=${loading && !slow ? 'stale' : ''}>
             ${slow ? html`<${Skeleton} caption=${waitingFor(url)} />` : html`
             ${error ? html`<div class="empty"><span class="form-error">${error}</span>

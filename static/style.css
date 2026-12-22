@@ -107,6 +107,9 @@ h1 { font-size: 18px; margin: 0 0 12px; }
 @media (min-width: 721px) {
     #header > *, #header nav > * { flex: none; }
     #header nav { flex-wrap: nowrap; }
+    /* one line of text across the header: the site's name and yours sit in the same box as a tab's label (user) */
+    #header:not(.nav-stacked) > #home-link, #header:not(.nav-stacked) .nav-me { align-self: flex-end; padding: 7px 0 9px; }
+    #header:not(.nav-stacked) > #home-link { line-height: 22.5px; }
     #header.nav-stacked .nav-tab, #header.nav-stacked .nav-locked-label { flex-direction: column; gap: 2px; }
     #header.nav-stacked .nav-tab, #header.nav-stacked .nav-locked-tab { padding: 6px 7px 6px; font-size: 12px; }
 }

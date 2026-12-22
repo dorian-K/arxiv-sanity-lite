@@ -66,7 +66,7 @@ const Sharing = ({ p, user, reload }) => {
             <span>Public profile: anyone with a link can view my tags read-only</span>
         </label>
         <${Err} msg=${state.error} />
-        <p class="muted">Then every page address you see has <code>?u=${user}</code> in it, and "🔗 Share" copies it:
+        <p class="muted">Then every page address you see has <code>?u=${user}</code> in it, so you can copy it from the address bar and send it:
             others see your tags, recommendations and digest there (never your email), can't change anything,
             and can copy a tag to their own account.
             ${' '}${p.public ? 'Turning this off makes it private and ends their access right away.' : 'Private now: nobody but you sees your tags.'}</p>

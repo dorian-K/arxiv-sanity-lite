@@ -287,7 +287,10 @@ export async function lighten(pids, inPack) {
     let total = 0;
     const copies = [];
     for (const k of await c.keys()) {
-        if (!new URL(k.url).pathname.startsWith('/offline/pdf/')) continue;
+        const path = new URL(k.url).pathname;
+        if (!path.startsWith('/offline/pdf/')) continue;
+        // its paper left the pack altogether (unsaved): nothing would open it, so it goes
+        if (!inPack.has(path.slice(13))) { await c.delete(k); continue; }
         const n = Number((await c.match(k)).headers.get(LIGHT) || 0);
         if (n) { copies.push([k, n]); total += n; }
     }
@@ -477,6 +480,13 @@ const Prepare = ({ pack, onDevice }) => {
     }, [pack, onDevice.size]);
     const running = j && j.running;
     const full = kinds(onDevice, 'full'), light = kinds(onDevice, 'light');
+    // counted by paper (user: "64 papers · 60 PDFs · 15 light copies" didn't add up): the light copies are mostly
+    // of saved papers that have left the lists, so the line says which papers have which
+    const main = pack ? mainPapers(pack).map(p => p.id) : [];
+    const mainSet = new Set(main);
+    const withPdf = main.filter(p => onDevice.has(p)).length;
+    const mainLight = main.filter(p => onDevice.get(p) === 'light').length;
+    const older = [...onDevice.keys()].filter(p => !mainSet.has(p)).length;
     const settings = html`
         ${pack && pack.pdfs_on === false ? null : html`
         <fieldset class="pack-pdfs" title="the PDFs of these lists are downloaded to this device">
@@ -502,12 +512,16 @@ const Prepare = ({ pack, onDevice }) => {
             <${Progress} j=${j} />
         </section>`;
     }
-    const status = [`${mainPapers(pack).length} papers`, `${full} PDFs`, light ? `${light} light copies` : '', usage ? mb(usage) : ''].filter(Boolean).join(' · ');
+    const status = [
+        `${main.length} papers, ${withPdf === main.length ? 'all' : withPdf} with their PDF${mainLight ? ` (${mainLight} as light copies)` : ''}`,
+        older ? `${older} more PDF${older === 1 ? '' : 's'} of papers you're done with, as light copies` : '',
+        usage ? mb(usage) : '',
+    ].filter(Boolean).join(' · ');
     return html`<section class="card pack-prepare pack-compact">
         <div class="pack-head">
             <div>
                 <h2>Reading offline</h2>
-                <div class="muted small" title="the papers, summaries and PDFs on this device; light copies are smaller versions of PDFs you're done with">
+                <div class="muted small" title=${`the papers of your lists (To read, the digest, For you) and their PDFs: at most ${pack.pdf_max} PDFs in full; a PDF whose paper you've read or that left the digest is kept as a light copy (smaller: worse images, nothing left out) while the paper is still saved, up to ${mb(LIGHT_BUDGET)}${full + light ? `; ${full} in full, ${light} light in all` : ''}`}>
                     On this device: ${status}</div>
                 <div class="muted small" title=${`kept up to date on its own when you open the site online and the papers are over ${AUTO_UPDATE_S / 3600} hours old (not on a connection set to save data)`}>
                     Updated ${ago(pack.made)}; updates on its own every ${AUTO_UPDATE_S / 3600} h while you're online</div>

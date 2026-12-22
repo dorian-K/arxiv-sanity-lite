@@ -19,7 +19,7 @@ def test_every_change_is_recorded_and_undone(corpus):
         'Wrote a note on 1 paper',
         'Marked 1 paper read',
         'Set the digest size of cv to 3',
-        "Marked 1 paper 'not for cv'",
+        "Rated 1 paper “doesn't fit” for cv",
         'Saved 1 paper to cv',
         'Saved 1 paper to cv',
     ]
@@ -27,7 +27,7 @@ def test_every_change_is_recorded_and_undone(corpus):
     # deleting the tag is one entry, and undoing it brings back the saves, the downvote and the size
     db.delete_tag('alice', 'cv')
     e = db.get_history('alice')[0]
-    assert db.describe(e) == "Deleted the tag cv (2 papers saved, 1 'not for')"
+    assert db.describe(e) == "Deleted the tag cv (2 papers saved, 1 rated “doesn't fit”)"
     assert db.undo('alice', e['id']) == {'restored': 4, 'skipped': 0, 'tags': ['cv']}
     assert db.get_tags('alice') == {'cv': {a, b}} and db.get_tags('alice', neg=True) == {'cv': {c}}
     assert db.get_digest_sizes('alice') == {'cv': 3}

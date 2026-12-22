@@ -1,6 +1,6 @@
 // paper cards and what goes with them: votes, tags, notes, the AI summary tabs, the digest's
 // sections, the tag check and the model's words. used by the list, the digest and inspect
-import { html, useState, useEffect, useRef, useContext, createContext, store, api, load, tagRequest, me, navigate, costly } from 'app/lib';
+import { html, useState, useEffect, useRef, useContext, createContext, store, api, load, tagRequest, me, offline, navigate, costly } from 'app/lib';
 import { MathText } from 'app/math';
 import { markdown, plainText } from 'app/markdown';
 import { mark } from 'app/highlight';
@@ -9,7 +9,7 @@ import { mark } from 'app/highlight';
 // shared page) and whether this user can vote there. userTags grows when a card makes a new tag
 export const Page = createContext({ rank: '', tags: '', viewing: false, owner: '', canEdit: false, userTags: [] });
 
-// tags made in a card's picker since the page's data came: offered on every card until the next load
+// tags made in a card's Rate panel since the page's data came: offered on every card until the next load
 const madeTags = new Set();
 export const withMadeTags = names => [...names, ...[...madeTags].filter(t => !names.includes(t))];
 
@@ -22,57 +22,88 @@ const venueNote = p => (p.source === 'arXiv' ? VENUE_NOTE : p.venue_note);
 export const tagUrl = (tag, days = FOR_YOU_DAYS) => '/?rank=tags&tags=' + encodeURIComponent(tag)
     + (days ? '&time_filter=' + days : '') + '&skip_have=yes';
 
-// a tag the paper is in: the name links to the tag's page, x takes the paper out of it
-const UTag = ({ tag, onRemove }) => html`
-    <span class="chip chip-tag chip-removable">
-        <a href=${tagUrl(tag)}>${tag}</a>
-        <button class="chip-x" title=${'remove from ' + tag} aria-label=${'remove from ' + tag} onClick=${onRemove}>×</button>
+// what a paper can be rated for a tag, everywhere (the card's Rate panel, the digest, a tag's page; user: three
+// buttons that each asked for a tag were confusing). it is about the tag, not about taste: a great paper can
+// still not fit. one rating per paper and tag, clicking the active one takes it back. score: what the tag's
+// model gets from it (rank.py: "fits" is a positive example, "doesn't fit" a negative one weighing more than an
+// unrated paper, "unsure" isn't trained on). the keys and addresses are older than the names
+const VOTES = [
+    { key: 'like', icon: '👍', name: 'Fits', add: '/add/', sub: '/sub/', score: '+1', chip: 'chip-tag',
+      why: "saved to the tag, and +1 for its model: it learns to rank papers like this higher" },
+    { key: 'seen', icon: '😐', name: 'Unsure', add: '/seen/', sub: '/unseen/', score: '0', chip: 'chip-seen',
+      why: "seen it, no verdict. 0 for the tag's model: it isn't trained on this paper, which just won't come back in a digest" },
+    { key: 'down', icon: '👎', name: "Doesn't fit", add: '/addneg/', sub: '/subneg/', score: '−1', chip: 'chip-neg',
+      why: "−1 for the tag's model: it learns to rank papers like this lower (weighing more than a paper you never rated). Your other tags don't change" },
+];
+const VOTE = Object.fromEntries(VOTES.map(v => [v.key, v]));
+
+// the three ratings for one tag; onRate gets the new one, or null to take it back. compact: icons only
+const RateButtons = ({ tag, vote, onRate, compact }) => html`
+    <span class=${'ratebtns' + (compact ? ' ratebtns-compact' : '')} role="group" aria-label=${'rate for ' + tag}>
+        ${VOTES.map(v => html`
+        <button key=${v.key} type="button" class=${'btn btn-small vote-' + v.key + (vote === v.key ? ' on' : '')}
+                aria-pressed=${vote === v.key} aria-label=${v.name + ' (' + v.score + '), ' + tag}
+                title=${v.name + ' (' + tag + '): ' + v.why + (vote === v.key ? '. Click to take it back' : '')}
+                onClick=${() => onRate(vote === v.key ? null : v.key)}>${v.icon}<span class="vote-name"> ${v.name}</span><span class="vote-score"> (${v.score})</span></button>`)}
     </span>`;
 
-// a tag the paper was marked "not for": x undoes that
-const NTag = ({ tag, onUndo }) => html`
-    <span class="chip chip-neg chip-removable" title=${'marked as not for ' + tag}>
-        <span>not for ${tag}</span>
-        <button class="chip-x" title="undo" aria-label=${'undo not for ' + tag} onClick=${onUndo}>×</button>
-    </span>`;
+// a rating the paper has, on its card: opens the Rate panel at that tag, to change it or take it back
+const RatingChip = ({ tag, vote, onOpen }) => html`
+    <button type="button" class=${'chip chip-rating ' + VOTE[vote].chip} onClick=${onOpen}
+            title=${VOTE[vote].name + ' (' + tag + '); click to change it'} aria-label=${tag + ': ' + VOTE[vote].name + ', change'}>
+        ${tag} <span aria-hidden="true">${VOTE[vote].icon}</span></button>`;
 
-// a tag the paper was marked neutral for (seen, no opinion): x undoes that
-const STag = ({ tag, onUndo }) => html`
-    <span class="chip chip-seen chip-removable" title=${'neutral for ' + tag + ": the tag's model isn't trained on it, and it won't come back in a digest"}>
-        <span>😐 ${tag}</span>
-        <button class="chip-x" title="undo" aria-label=${'undo neutral for ' + tag} onClick=${onUndo}>×</button>
-    </span>`;
-
-// picks the tag for "save" / "not for this tag" / "neutral": the user's tags as one-tap chips, or a new name
-// (not for neutral: a tag made of one paper nobody has an opinion on would be empty)
-const TagPicker = ({ mode, tags, onPick, onCancel }) => {
+// the Rate panel of a card: a row per tag, the likeliest first (/ui/fit), and a field for a new tag. rows never
+// move under the pointer: the order is settled once, with the scores if they come within FIT_WAIT_MS
+const FIT_WAIT_MS = 400;
+const byFit = (tags, fits) => [...tags].sort((a, b) => (fits[a] ?? 2) - (fits[b] ?? 2));
+const RatePanel = ({ pid, tags, votes, known, at, onRate, onNew, onClose }) => {
+    const [fits, setFits] = useState(known || {});
+    const [order, setOrder] = useState(known ? byFit(tags, known) : tags.length ? null : []);
     const [value, setValue] = useState('');
-    const input = useRef(null);
-    useEffect(() => { if (tags.length === 0 && input.current) input.current.focus(); }, []);
+    const input = useRef(null), panel = useRef(null);
+    useEffect(() => {
+        if (!tags.length && input.current) input.current.focus();
+        if (known || !tags.length) return undefined;
+        const settle = f => setOrder(o => o || byFit(tags, f));
+        if (offline.get()) { settle({}); return undefined; }
+        let live = true;
+        const wait = setTimeout(() => settle({}), FIT_WAIT_MS);
+        load('/ui/fit?pids=' + encodeURIComponent(pid)).then(d => {
+            if (!live) return;
+            const f = (d.fit[pid] || {}).tags || {};
+            setFits(f);
+            settle(f);
+        }, () => live && settle({})); // no scores: the tags in their usual order
+        return () => { live = false; clearTimeout(wait); };
+    }, []);
+    useEffect(() => { // opened from a chip: at its row
+        const row = at && order && [...panel.current.querySelectorAll('.rate-row')].find(r => r.dataset.tag === at);
+        if (row) { row.scrollIntoView({ block: 'nearest' }); (row.querySelector('.on') || row.querySelector('button')).focus({ preventScroll: true }); }
+    }, [at, order === null]);
     const submit = e => {
         e.preventDefault();
         const tag = value.trim();
-        if (tag) onPick(tag);
+        if (tag) { onNew(tag); setValue(''); }
     };
-    const save = mode === 'add';
-    const label = save ? 'Save to'
-        : mode === 'seen' ? "Neutral for which tag? (seen, no opinion: that tag's model isn't trained on it, and it won't come back in a digest)"
-        : 'Not for which tag? (only that tag learns from it)';
+    // tags made while the panel is open come last
+    const rows = order && [...order, ...tags.filter(t => !order.includes(t))];
     return html`
-        <div class=${'tag-picker tag-picker-' + mode}>
-            <div class="tag-picker-label">${label}</div>
-            ${tags.length ? html`
-            <div class="tag-picker-tags">
-                ${tags.map(t => html`<button key=${t} class="chip chip-pick" onClick=${() => onPick(t)}>${t}</button>`)}
-            </div>` : mode === 'seen' ? html`<p class="muted">It is neutral for all your tags already, or you have none yet.</p>` : null}
-            ${mode === 'seen' ? html`<button type="button" class="btn btn-small" onClick=${onCancel}>Cancel</button>` : html`
-            <form class="tag-picker-new" onSubmit=${submit}>
-                <input ref=${input} value=${value} onInput=${e => setValue(e.target.value)}
-                       onKeyDown=${e => e.key === 'Escape' && onCancel()} maxLength="100"
-                       placeholder=${tags.length ? 'or a new tag…' : 'name a tag, e.g. diffusion'} aria-label="new tag" />
-                <button type="submit" class="btn btn-small btn-primary" disabled=${!value.trim()}>${save ? 'Save' : 'OK'}</button>
-                <button type="button" class="btn btn-small" onClick=${onCancel}>Cancel</button>
-            </form>`}
+        <div class="rate-panel" ref=${panel} role="group" aria-label="rate for your tags" onKeyDown=${e => e.key === 'Escape' && onClose()}>
+            ${tags.length ? html`<div class="rate-legend">Does it fit your tag?<span class="rate-key"> ${VOTES.map(v => v.icon + ' ' + v.name.toLowerCase()).join(' · ')}</span></div>`
+            : html`<div class="rate-legend">Name a tag for papers like this one: it is saved there, and new papers are ranked against it.</div>`}
+            ${rows ? rows.map(t => html`
+            <div class="rate-row" key=${t} data-tag=${t}>
+                <span class="rate-tag"><a href=${tagUrl(t)} title=${'open your tag ' + t}>${t}</a>
+                    ${fits[t] !== undefined ? html`<small title=${'it would rank in the ' + fmtPct(fits[t]) + ' of all papers for ' + t}>${fmtPct(fits[t])}</small>` : null}</span>
+                <${RateButtons} tag=${t} vote=${votes(t)} onRate=${v => onRate(t, v)} />
+            </div>`) : tags.map(t => html`<div class="rate-row" key=${t} aria-hidden="true"><span class="sk sk-line"></span></div>`)}
+            <form class="rate-new" onSubmit=${submit}>
+                <input ref=${input} value=${value} onInput=${e => setValue(e.target.value)} maxLength="100"
+                       placeholder=${tags.length ? '+ new tag…' : 'e.g. diffusion'} aria-label="new tag" />
+                <button type="submit" class="btn btn-small" disabled=${!value.trim()} title="make the tag, with this paper as its first 👍">Add</button>
+                <button type="button" class="btn btn-small" onClick=${onClose}>Close</button>
+            </form>
         </div>`;
 };
 
@@ -287,35 +318,6 @@ export function setAboutDefault(tab) {
     about.set(tab);
 }
 
-// one-click votes for a given tag (the digest page): like, neutral (seen, no opinion: hidden
-// from later digests, not used for training) or downvote. one state per paper and tag,
-// clicking the active one undoes it. score: what the tag's model gets from it (rank.py: a like is a
-// positive example, a downvote a negative one weighing more than an unrated paper, neutral isn't trained on)
-const VOTES = [
-    { key: 'like', label: '👍 Like', on: '👍 Liked', add: '/add/', sub: '/sub/', score: '+1',
-      why: "+1 for the tag's model: it learns to rank papers like this higher, and the paper is saved to the tag" },
-    { key: 'seen', label: '😐 Neutral', on: '😐 Neutral', add: '/seen/', sub: '/unseen/', score: '0',
-      why: "0 for the tag's model: it isn't trained on this paper; it just won't come back in a digest" },
-    { key: 'down', label: '👎 Not for this tag', on: '👎 Not for this tag', add: '/addneg/', sub: '/subneg/', score: '−1',
-      why: "−1 for the tag's model: it learns to rank papers like this lower (weighing more than a paper you never rated)" },
-];
-const QuickVote = ({ pid, tag, state, onChange, compact }) => {
-    const enc = pid + '/' + encodeURIComponent(tag);
-    const click = v => {  // shown at once, undone if the server says no
-        onChange(state === v.key ? null : v.key);
-        tagRequest((state === v.key ? v.sub : v.add) + enc).catch(() => onChange(state));
-    };
-    return html`
-        <div class=${compact ? 'quickvote quickvote-compact' : 'quickvote'} title=${'for your tag ' + tag}>
-            ${compact ? null : html`<span class="quickvote-tag">${tag}:</span>`}
-            ${VOTES.map(v => html`
-            <button key=${v.key} class=${'btn btn-small vote-' + v.key + (state === v.key ? ' on' : '')}
-                    aria-pressed=${state === v.key} title=${(compact ? v.label.slice(3) + ': ' : '') + v.why}
-                    aria-label=${compact ? v.label.slice(3) + ' (' + v.score + ')' : undefined}
-                    onClick=${() => click(v)}>${compact ? v.label.slice(0, 2) : state === v.key ? v.on : v.label}${compact ? null : html` <span class="vote-score">(${v.score})</span>`}</button>`)}
-        </div>`;
-};
-
 // the paper's link, to send to someone: the phone's share sheet where there is one, else the clipboard
 const SHARES = typeof navigator !== 'undefined' && navigator.share && window.matchMedia('(pointer: coarse)').matches;
 const ShareLink = ({ p }) => {
@@ -360,7 +362,8 @@ export const Paper = ({ paper: p, quickTag, tagFit }) => {
     const [read, setRead] = useState(Boolean(p.read));
     const [note, setNote] = useState(p.note || '');
     const [editingNote, setEditingNote] = useState(false);
-    const [picker, setPicker] = useState(null); // null | 'add' | 'neg'
+    const [panel, setPanel] = useState(null); // the Rate panel: null, or {at: the tag it was opened at}
+    const [, bump] = useState(0);
     const [open, setOpen] = useState(false);
     const [expanded, setExpanded] = useState(false); // one paper opened in the compact view
     const compactView = view.use() === 'compact';
@@ -380,24 +383,33 @@ export const Paper = ({ paper: p, quickTag, tagFit }) => {
 
     const without = (list, tag) => list.filter(t => t !== tag);
     const withTag = (list, tag) => (list.includes(tag) ? list : [...list, tag]);
-
-    const enc = tag => p.id + '/' + encodeURIComponent(tag);
-    // shown at once, undone if the server says no
-    const change = (path, apply) => {
-        const before = [utags, ntags, stags];
-        apply();
-        tagRequest(path).catch(() => { setUtags(before[0]); setNtags(before[1]); setStags(before[2]); });
+    const voteOf = tag => (utags.includes(tag) ? 'like' : ntags.includes(tag) ? 'down' : stags.includes(tag) ? 'seen' : null);
+    // one rating per paper and tag, as on the server: the others go
+    const show = (tag, vote) => {
+        setUtags(l => (vote === 'like' ? withTag(l, tag) : without(l, tag)));
+        setNtags(l => (vote === 'down' ? withTag(l, tag) : without(l, tag)));
+        setStags(l => (vote === 'seen' ? withTag(l, tag) : without(l, tag)));
     };
-    // mirror the server: saving and "not for" one tag exclude each other
-    const save = tag => change('/add/' + enc(tag), () => {
-        setUtags(u => withTag(u, tag)); setNtags(n => without(n, tag)); setStags(x => without(x, tag)); setPicker(null);
-    });
-    const notFor = tag => change('/addneg/' + enc(tag), () => {
-        setNtags(n => withTag(n, tag)); setUtags(u => without(u, tag)); setStags(x => without(x, tag)); setPicker(null);
-    });
-    const neutral = tag => change('/seen/' + enc(tag), () => {  // replaces a like or "not for" of that tag, as on the server
-        setStags(x => withTag(x, tag)); setUtags(u => without(u, tag)); setNtags(n => without(n, tag)); setPicker(null);
-    });
+    // shown at once, undone (this tag only) if the server says no. null takes the rating back
+    const rate = (tag, vote) => {
+        const was = voteOf(tag);
+        if (vote === was) return Promise.resolve();
+        show(tag, vote);
+        return tagRequest((vote ? VOTE[vote].add : VOTE[was].sub) + p.id + '/' + encodeURIComponent(tag))
+            .catch(e => { show(tag, was); throw e; });
+    };
+    const onRate = (tag, vote) => { rate(tag, vote).catch(() => {}); };
+    // a new tag typed here starts with this paper, and the other cards offer it too
+    const onNew = tag => {
+        const isNew = !page.userTags.includes(tag);
+        if (isNew) { madeTags.add(tag); page.userTags.push(tag); }
+        rate(tag, 'like').catch(() => {
+            if (!isNew) return;
+            madeTags.delete(tag);
+            page.userTags.splice(page.userTags.indexOf(tag), 1);
+            bump(n => n + 1);
+        });
+    };
     // shown at once, undone if the server says no
     const toggleRead = () => {
         const was = read;
@@ -411,16 +423,15 @@ export const Paper = ({ paper: p, quickTag, tagFit }) => {
         <label class="rel_read" title="tick it once you've read the paper: it leaves your To read list">
             <input type="checkbox" checked=${read} onChange=${toggleRead} /> read</label>`
         : canEdit && quickTag ? html`
-        <label class="rel_read rel_read_off" title="save it with 👍 first: read marks are for saved papers (they leave To read)"
+        <label class="rel_read rel_read_off" title="rate it 👍 first, which saves it: read marks are for saved papers (they leave To read)"
                 onClick=${() => setReadHint(true)}>
             <input type="checkbox" disabled /> read${readHint ? html` <span class="rel_read_hint">👍 it first</span>` : null}</label>` : null;
-    const unsave = tag => change('/sub/' + enc(tag), () => setUtags(u => without(u, tag)));
-    const undoNeg = tag => change('/subneg/' + enc(tag), () => setNtags(n => without(n, tag)));
-    const undoSeen = tag => change('/unseen/' + enc(tag), () => setStags(x => without(x, tag)));
-    const toggle = mode => setPicker(x => (x === mode ? null : mode));
-    // offer the tags this paper isn't in yet; new tags typed here join the list for the next paper
-    // (on a tag's own page, that tag has its 👍 / 👎 buttons: the pickers are for the others)
-    const pickable = page.userTags.filter(t => t !== quickTag && !(picker === 'add' ? utags : picker === 'seen' ? stags : ntags).includes(t));
+    const rateBtn = useRef(null);
+    const closePanel = () => { setPanel(null); if (rateBtn.current) rateBtn.current.focus({ preventScroll: true }); };
+    // the tag this list is about has its buttons on the card already; the panel is for the others
+    const rated = [...utags, ...stags, ...ntags].filter(t => t !== quickTag);
+    // (a tag without saved papers isn't in the user's list, but this paper may be rated for it)
+    const others = [...new Set([...page.userTags.filter(t => t !== quickTag), ...rated])];
     const ho = heldout.use();
     const fit = ho.tag && utags.includes(ho.tag) ? ho.ranks[p.id] : undefined;
     const long = p.summary.length > 360;
@@ -432,13 +443,7 @@ export const Paper = ({ paper: p, quickTag, tagFit }) => {
         : showScore ? html`<span class="rel_score" title="search score">${p.weight.toFixed(2)}</span>`
         : html`<${FitScore} fit=${tagFit} id=${p.id} />`}${p.for_tag ? html`
         <a class="rel_for" href=${tagUrl(p.for_tag)} title=${'recommended for your tag ' + p.for_tag}>${p.for_tag}</a>` : null}`;
-    const state = quickTag && (utags.includes(quickTag) ? 'like' : ntags.includes(quickTag) ? 'down' : stags.includes(quickTag) ? 'seen' : null);
-    // the server keeps one state per paper and tag, so the others are gone now
-    const onVote = v => {
-        setUtags(u => (v === 'like' ? withTag(u, quickTag) : without(u, quickTag)));
-        setNtags(n => (v === 'down' ? withTag(n, quickTag) : without(n, quickTag)));
-        setStags(x => (v === 'seen' ? withTag(x, quickTag) : without(x, quickTag)));
-    };
+    const state = quickTag ? voteOf(quickTag) : null;
 
     if (compactView && !expanded) {
         return html`
@@ -453,7 +458,7 @@ export const Paper = ({ paper: p, quickTag, tagFit }) => {
             ${found ? html`<span class="rel_venue_c" title=${(REVIEW_STATUS[found.matches[0].status] || '') + ' ' + found.matches[0].venue + ' (OpenReview)'}>📝</span>` : null}
             <span class="rel_time">${p.time}</span>
             ${readBox}
-            ${canEdit && quickTag ? html`<${QuickVote} pid=${p.id} tag=${quickTag} state=${state} onChange=${onVote} compact />` : null}
+            ${canEdit && quickTag ? html`<${RateButtons} tag=${quickTag} vote=${state} onRate=${v => onRate(quickTag, v)} compact />` : null}
         </article>`;
     }
 
@@ -481,22 +486,17 @@ export const Paper = ({ paper: p, quickTag, tagFit }) => {
         ${p.venue ? html`<div class="rel_venue" title=${venueNote(p)[0].toUpperCase() + venueNote(p).slice(1)}>✓ ${p.venue} <span class="rel_venue_note">(${p.venue_note})</span></div>` : null}
         ${found ? html`<${Review} r=${found} />` : null}
         ${canEdit && quickTag ? html`
-        <${QuickVote} pid=${p.id} tag=${quickTag} state=${state} onChange=${onVote} />` : null}
+        <div class="quickvote"><span class="quickvote-tag">${quickTag}:</span>
+            <${RateButtons} tag=${quickTag} vote=${state} onRate=${v => onRate(quickTag, v)} /></div>` : null}
         ${canEdit ? html`
         <div class="rel_utags">
-            <button class=${'btn btn-small rel_utag_add' + (picker === 'add' ? ' on' : '')} onClick=${() => toggle('add')}
-                    title="save it to one of your tags, or a new one">${quickTag ? '+ Save to another tag' : '+ Save to…'}</button>
-            <button class=${'btn btn-small rel_utag_neg' + (picker === 'neg' ? ' on' : '')} onClick=${() => toggle('neg')}
-                    title="not what one of your tags is about: that tag learns from it, the others don't">✗ Not for…</button>
-            <button class=${'btn btn-small rel_utag_seen' + (picker === 'seen' ? ' on' : '')} onClick=${() => toggle('seen')}
-                    title="seen it, no opinion for one of your tags: that tag's model isn't trained on it, and it won't come back in its digest">😐 Neutral…</button>
-            ${utags.filter(t => t !== quickTag).map(t => html`<${UTag} key=${'u' + t} tag=${t} onRemove=${() => unsave(t)} />`)}
-            ${ntags.filter(t => t !== quickTag).map(t => html`<${NTag} key=${'n' + t} tag=${t} onUndo=${() => undoNeg(t)} />`)}
-            ${stags.filter(t => t !== quickTag).map(t => html`<${STag} key=${'s' + t} tag=${t} onUndo=${() => undoSeen(t)} />`)}
+            <button type="button" ref=${rateBtn} class=${'btn btn-small rate-open' + (panel ? ' on' : '')} aria-expanded=${Boolean(panel)}
+                    onClick=${() => setPanel(x => (x ? null : {}))}
+                    title="say which of your tags it fits (👍 saves it there), which it doesn't, or make a new tag">${quickTag ? 'Rate for other tags…' : 'Rate…'}</button>
+            ${rated.map(t => html`<${RatingChip} key=${t} tag=${t} vote=${voteOf(t)} onOpen=${() => setPanel({ at: t })} />`)}
         </div>` : null}
-        ${picker ? html`<${TagPicker} mode=${picker} tags=${pickable}
-            onPick=${t => { madeTags.add(t); if (!page.userTags.includes(t)) page.userTags.push(t); (picker === 'add' ? save : picker === 'seen' ? neutral : notFor)(t); }}
-            onCancel=${() => setPicker(null)} />` : null}
+        ${panel ? html`<${RatePanel} pid=${p.id} tags=${others} votes=${voteOf} at=${panel.at}
+            known=${tagFit && tagFit[p.id] ? tagFit[p.id].tags : null} onRate=${onRate} onNew=${onNew} onClose=${closePanel} />` : null}
         ${hasAi ? html`<${AboutTabs} ai=${ai} tab=${tab} setTab=${pickTab} />` : null}
         ${askDefault && tab !== aboutTab ? html`<div class="rel_tabhint" role="note">
             <span aria-hidden="true">💡</span>
@@ -533,15 +533,15 @@ export const Paper = ({ paper: p, quickTag, tagFit }) => {
 };
 
 const EMPTY = {
-    saved: 'No papers saved here yet. Hit "+ Save" on a paper, or paste links on the add page.',
-    down: 'Nothing marked as not for this tag.',
+    saved: 'No papers saved here yet. Hit "Rate…" on a paper and give it a 👍, or paste links on the add page.',
+    down: 'Nothing rated "doesn\'t fit" here.',
     tags: 'Nothing new to recommend here. Try a longer time window, or save a few more papers.',
     search: 'No papers match this search.',
     citing: 'No paper here cites it yet, of those whose references this site has read.',
 };
 
 // search results: how well each fits the tags (/ui/fit), asked for once the results show.
-// undefined: not on this page; null: on its way; {pid: {pct, tag}} (papers that fit no tag are left out)
+// undefined: not on this page; null: on its way; {pid: {pct, tag, tags: {tag: pct}}} (papers that fit no tag are left out)
 function useFit(papers, page) {
     const want = page.rank === 'search' && page.userTags.length > 0 && papers.length > 0;
     const [fit, setFit] = useState(want ? null : undefined);
@@ -573,7 +573,7 @@ export const PaperList = ({ papers }) => {
     if (papers.length === 0) {
         return html`<div class="empty">${EMPTY[page.rank] || 'No papers here. Try another search or a longer time window.'}</div>`;
     }
-    // on a single tag's recommendations, 👍 / – / 👎 vote for that tag directly
+    // on a single tag's recommendations, 👍 / 😐 / 👎 rate for that tag directly
     const quickTag = page.canEdit && page.rank === 'tags' && page.userTags.includes(page.tags) ? page.tags : null;
     // on "For you", each paper was picked by one tag: its votes go to that tag
     const voteTag = p => (page.canEdit && p.for_tag ? p.for_tag : quickTag);

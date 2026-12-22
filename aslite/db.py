@@ -1514,8 +1514,12 @@ def _n(k):
 
 
 # how a change of a tags row reads, by its value after (or before, when the row is gone)
-_TAG_SET = {0: 'saved {n} to {tag}', 1: "marked {n} 'not for {tag}'", 2: 'marked {n} neutral in {tag}'}
-_TAG_GONE = {0: 'removed {n} from {tag}', 1: "took back 'not for {tag}' on {n}", 2: 'took back neutral on {n} in {tag}'}
+_TAG_SET = {0: 'saved {n} to {tag}', 1: "rated {n} “doesn't fit” for {tag}", 2: 'rated {n} “unsure” for {tag}'}
+_TAG_GONE = {
+    0: 'removed {n} from {tag}',
+    1: "took back “doesn't fit” on {n} for {tag}",
+    2: 'took back “unsure” on {n} for {tag}',
+}
 
 
 def describe(e):
@@ -1525,7 +1529,7 @@ def describe(e):
     if e['kind'] == 'delete tag':
         gone = [c[2] for c in e['changes'] if c[0] == 'tags' and c[3] is None]
         nots = gone.count(1)
-        extra = f", {nots} 'not for'" if nots else ''
+        extra = f", {nots} rated “doesn't fit”" if nots else ''
         return f"Deleted the tag {e['tag']} ({_n(gone.count(0))} saved{extra})"
     groups = {}  # (words, tag): papers, in the order they came
 

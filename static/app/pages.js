@@ -48,7 +48,7 @@ export const DigestPage = () => {
                 : d.digest_missing ? html`<p class="notice digest-old" role="note">That digest wasn't found, so this is your latest one.</p>` : null}
                 ${d.sections.length ? html`<p class="muted">
                     The best papers of the ${d.digest_days} days before ${d.digest_time} for each of your tags.
-                    👍 (+1 for the tag's model) adds a paper to the tag and 👎 (−1) marks it as not what the tag is about; both shape next week's list. 😐 (0) just means "seen": the paper won't come back, but the tag learns nothing from it.
+                    👍 Fits (+1 for the tag's model) saves a paper to the tag and 👎 Doesn't fit (−1) says the tag isn't about this; both shape next week's list. 😐 Unsure (0) just means "seen": the paper won't come back, but the tag learns nothing from it.
                     Click a tag's name to collapse it.
                 </p>` : d.digest_time ? html`<p class="muted">Nothing new for your tags in the ${d.digest_days} days before ${d.digest_time}.</p>`
                 : html`<p class="muted">

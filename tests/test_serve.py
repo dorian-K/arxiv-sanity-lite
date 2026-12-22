@@ -523,7 +523,7 @@ def test_search_results_show_how_well_they_fit_the_tags(client, corpus):
         client.post(f'/add/{p}/cv')
     for p in language[:6]:
         client.post(f'/add/{p}/nlp')
-    # each paper gets its best tag only, and where it would rank there among all papers
+    # each paper gets its best tag, and where it would rank there among all papers
     pids = [vision[10], language[20], 'no.such']
     fit = client.get('/ui/fit?pids=' + ','.join(pids)).get_json()['fit']
     assert set(fit) == {vision[10], language[20]}
@@ -531,6 +531,11 @@ def test_search_results_show_how_well_they_fit_the_tags(client, corpus):
     # tags are small, here only the vision side says something)
     assert fit[vision[10]]['tag'] == 'cv'
     assert all(0 < f['pct'] <= 1 for f in fit.values())
+    # every tag's, for the order of a card's Rate panel; the best is the lowest
+    assert all(
+        set(f['tags']) == {'cv', 'nlp'} and f['pct'] == f['tags'][f['tag']] == min(f['tags'].values())
+        for f in fit.values()
+    )
     assert fit[vision[10]]['pct'] < 0.3  # vision is 1/6 of the corpus: its papers top the cv ranking
 
 
@@ -813,7 +818,7 @@ def test_stats_show_page_speed_and_background_work(client, corpus):
     assert 'users' not in client.get('/ui/stats').get_json()
     login(client)
     labels = [p['label'] for p in stats['pages']['user']]
-    for label in ('Search', 'Vote: save', 'Recommendations', 'Training a model (after a vote, or while a page waits)'):
+    for label in ('Search', 'Rate: fits', 'Recommendations', 'Training a model (after a vote, or while a page waits)'):
         assert label in labels
     assert stats['computes'] and stats['computes'][0]['peak']  # conftest's compute.py run
     assert stats['embed']['left'] == 400 and stats['embed']['eta'] == '50.0 days'

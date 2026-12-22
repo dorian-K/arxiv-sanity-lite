@@ -45,6 +45,7 @@ The project is **Arxiv Resanity**, a fork of karpathy's arxiv-sanity-lite; say "
 - The site is a client-side app (Preact + htm ES modules, no build step) over JSON, served like a static frontend: new pages are `/ui/<page>` plus a module in static/app, actions are POST endpoints answering JSON, and only pages opened from outside stay server-rendered. Libraries are vendored ES modules in the import map.
 - Placeholders are skeletons of the coming content, not spinners, and say what they wait for.
 - Every option or filter has a tooltip and a visible hint for touch screens; no badges on things that are plainly clickable; every tag has a visible list of its saved papers.
+- Rating is one "Rate…" button with a row per tag, and the same three verdicts everywhere, digest included: 👍 Fits (+1), 😐 Unsure (0), 👎 Doesn't fit (−1). Use only these names (user: separate save / not for / neutral buttons were confusing).
 - Cards stay compact: one best tag rather than a list, the "+ note" control in the links row; a note, once there, is always shown (cut with "show more").
 - The button row above the list stays short (Share, Cards, Titles): preferences go in the profile and are offered on the card when behavior suggests them.
 - The header is folder tabs with drawn line icons (`ICONS`), order home, to read, digest, newest, add, offline, agents; on phones a tab bar under the name. Details and the visitor and small-phone variants are in docs/architecture.md; new pages get a `Tab` with an icon.

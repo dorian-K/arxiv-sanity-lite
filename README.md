@@ -8,7 +8,7 @@ A fork of Andrej Karpathy's [arxiv-sanity-lite](https://github.com/karpathy/arxi
 
 What it adds:
 - better recommendations from embeddings, tested on real user ratings ([below](#does-it-rank-better));
-- 👎 "not for this tag", to teach a tag what it isn't about;
+- 👎 "doesn't fit", to teach a tag what it isn't about;
 - short AI summaries of each paper (problem, approach, result, caveat);
 - a weekly email digest with one-click ratings;
 - a citation graph per paper or tag;

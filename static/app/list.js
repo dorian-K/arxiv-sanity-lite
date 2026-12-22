@@ -78,7 +78,7 @@ const TagHead = ({ d, g, editable }) => {
                       '&time_filter=' + (g.time_filter || d.for_you_days) + '&skip_have=yes' + (g.mix === 'turns' ? '&mix=turns' : ''))}
                 ${tab('saved', 'Saved (' + d.n_saved + ')', 'the papers you saved' + where)}
                 ${tab('unread', 'To read (' + d.n_unread + ')', "the papers you saved" + where + " that you haven't marked as read")}
-                ${tab('down', 'Not for ' + (all ? 'a tag' : 'this tag') + ' (' + d.n_down + ')', 'papers you marked as not for ' + (all ? 'a tag' : 'this tag'))}
+                ${tab('down', "Doesn't fit (" + d.n_down + ')', "papers you rated 👎 doesn't fit for " + (all ? 'one of your tags' : 'this tag'))}
                 ${tab('cited', 'Cited (' + d.n_cited + ')', 'papers that the papers you saved' + where + ' cite, the most cited first')}
             </nav>
             ${g.rank === 'tags' ? html`
@@ -96,7 +96,7 @@ const TagHead = ({ d, g, editable }) => {
                 : 'Ranked by how well they match the ' + d.n_saved + ' papers you saved here.' + (mine ? ' 👍 / 👎 teach it what you want.' : ''))
             : g.rank === 'unread' ? "Saved papers you haven't read yet, newest first." + (mine ? ' Tick "read" on one when you have; it stays until you reload.' : '')
             : g.rank === 'cited' ? 'Papers that the papers you saved' + where + ' cite, the ones most of them cite first; the ones you saved are left out.'
-            : g.rank === 'down' ? 'Marked as not for ' + (all ? 'one of your tags' : 'this tag') + ': only that tag learns from them and leaves them out.' + (mine ? ' × undoes one.' : '')
+            : g.rank === 'down' ? "Rated 👎 doesn't fit for " + (all ? 'one of your tags' : 'this tag') + ': only that tag learns from them and leaves them out.' + (mine ? ' Click the tag on a card to change it.' : '')
             : 'Newest first.'}
         </p>
     </section>`;
@@ -159,7 +159,7 @@ const Advanced = ({ g, d }) => {
                 </select>
                 <small>how papers are compared; auto is tuned</small>
             </label>
-            <label title="The model that learns from your saved papers. svm: every other paper counts as a 'no' (the original arxiv-sanity). logreg: a random sample of papers counts as 'no', and your 'not for this tag' papers more. lda: compares your papers' average with everyone else's, no training loop; much faster, slightly worse matches. auto picks the tuned default">model
+            <label title="The model that learns from your saved papers. svm: every other paper counts as a 'no' (the original arxiv-sanity). logreg: a random sample of papers counts as 'no', and your 'doesn't fit' papers more. lda: compares your papers' average with everyone else's, no training loop; much faster, slightly worse matches. auto picks the tuned default">model
                 <select name="model" value=${g.model}>
                     ${['auto', 'svm', 'logreg', 'lda'].map(x => html`<option key=${x} value=${x}>${x}${x === 'auto' ? ' (' + g.eff_model + ')' : ''}</option>`)}
                 </select>
@@ -202,8 +202,8 @@ const Welcome = ({ d, m }) => {
         <h1>Welcome! Three steps to your recommendations</h1>
         <ol>
             <li><b>Find a few papers you like</b>: search below, browse the <a href="/?rank=time">newest</a>, or paste arXiv links on the <a href="/import">add</a> page.</li>
-            <li><b>Hit "+ Save to…"</b> on each and give them a tag, like <i>diffusion</i> or <i>robot learning</i>. One tag per topic you follow.</li>
-            <li><b>Your tags then show up here</b>, each with the best new papers for it (this page opens on them from then on). "✗ Not for…" on a bad match makes that tag better, and every Sunday your <a href="/digest">digest</a> collects the week's best.</li>
+            <li><b>Hit "Rate…"</b> on each and name a tag for it, like <i>diffusion</i> or <i>robot learning</i>. One tag per topic you follow; 👍 Fits saves a paper to it.</li>
+            <li><b>Your tags then show up here</b>, each with the best new papers for it (this page opens on them from then on). 👎 Doesn't fit on a bad match makes that tag better, and every Sunday your <a href="/digest">digest</a> collects the week's best.</li>
         </ol>
     </section>`;
 };

@@ -605,7 +605,7 @@ def unsave_papers(ids, tag):
     required=('ids', 'tag'),
     access='agent',
     limit='agent_write',
-    title='Mark papers as not for a tag',
+    title='Mark papers as not fitting a tag',
     destructive=True,
 )
 def mark_not_for(ids, tag, undo=False):
@@ -707,7 +707,7 @@ ACCESS_CHOICES = [
     ),
     (
         'write',
-        'it can save papers to any of your tags and remove them, mark them as not for a tag or as read, and '
+        'it can save papers to any of your tags and remove them, mark them as not fitting a tag or as read, and '
         'write notes; never your account settings (public profile, email). You can undo any of it from your history',
         'Everything',
         'any of your tags, read marks and notes, but not your account settings. Every change can be undone '

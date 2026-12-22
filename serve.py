@@ -1869,7 +1869,8 @@ FIT_MAX = 50  # papers per /ui/fit request (a page shows RET_NUM)
 def ui_fit():
     """
     how well papers (?pids=a,b,...: a page of search results) fit the owner's tags: for each, the
-    tag it fits best and where it lands in that tag's ranking among all papers ("top 2%"). one
+    tag it fits best and where it lands in that tag's ranking among all papers ("top 2%"), and that for
+    every tag (tags: {tag: pct}, the order of a card's Rate panel). one
     model per tag, the same cached ones the tag pages use; the page asks after showing its results
     """
     pids = [p for p in request.args.get('pids', '').split(',') if p][:FIT_MAX]
@@ -1903,8 +1904,10 @@ def ui_fit():
         if not keep:
             continue
         for i, x in zip(keep, pct(m, apply(features, m, rows[keep])), strict=True):
-            if have[i] not in best or x < best[have[i]]['pct']:
-                best[have[i]] = {'pct': x, 'tag': t}
+            b = best.setdefault(have[i], {'pct': x, 'tag': t, 'tags': {}})
+            b['tags'][t] = x
+            if x < b['pct']:
+                b.update(pct=x, tag=t)
     g.metric_name = 'fit'
     return {'fit': best}
 
@@ -2102,11 +2105,11 @@ STAT_LABELS = {
     'list:time': 'Newest',
     'list:random': 'Random',
     'list:saved': 'Saved papers of a tag',
-    'list:down': 'Not for this tag',
+    'list:down': "Doesn't fit a tag",
     'list:unread': 'To read',
     'list:cited': 'Cited by a tag',
     'list:citing': 'Papers citing a paper',
-    'fit': 'Search: how well results fit your tags',
+    'fit': 'How well papers fit your tags (search, Rate)',
     'service_worker': 'Offline helper (sw.js)',
     'robots_txt': 'robots.txt',
     'paper_page': 'Paper page for crawlers (/p/)',
@@ -2117,12 +2120,12 @@ STAT_LABELS = {
     'agents.mcp': 'Agent: MCP requests (all)',
     'agents.mcp_me': 'Agent: MCP requests with a login (all)',
     'model training': 'Training a model (after a vote, or while a page waits)',
-    'add': 'Vote: save',
-    'sub': 'Vote: unsave',
-    'addneg': 'Vote: not for this tag',
-    'subneg': 'Vote: undo not for this tag',
-    'seen': 'Vote: neutral',
-    'unseen': 'Vote: undo neutral',
+    'add': 'Rate: fits',
+    'sub': 'Rate: undo fits',
+    'addneg': "Rate: doesn't fit",
+    'subneg': "Rate: undo doesn't fit",
+    'seen': 'Rate: unsure',
+    'unseen': 'Rate: undo unsure',
     'read': 'Mark read',
     'note': 'Note',
     'delete_tag': 'Delete a tag',
@@ -3148,7 +3151,7 @@ def unread(pid=None):
 
 @app.route('/seen/<pid>/<tag>', methods=['POST'])
 def seen(pid=None, tag=None):
-    """neutral: seen it, no opinion. hidden from later digests, not used for training"""
+    """unsure: seen it, no verdict. hidden from later digests, not used for training"""
     err = _check_tag(tag)
     if err:
         return err
@@ -3164,7 +3167,7 @@ def unseen(pid=None, tag=None):
     if g.user is None:
         return "error, not logged in"
     if not db.untag_paper(g.user, pid, tag, neg=db.SEEN):
-        return "paper %s isn't marked neutral for tag %s" % (pid, tag)
+        return "paper %s isn't rated unsure for tag %s" % (pid, tag)
     return "ok"
 
 
